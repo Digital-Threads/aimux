@@ -94,6 +94,19 @@ export function loadProfileEnv(profile: ProfileConfig, profilePath: string): Rec
   return env;
 }
 
+/** The variable claude reads a `claude setup-token` login from, ahead of any stored one. */
+export const SETUP_TOKEN_ENV = 'CLAUDE_CODE_OAUTH_TOKEN';
+
+/**
+ * The `claude setup-token` token a profile logs in with, from its `.env` or `env:`
+ * block, or null. Only a non-source claude profile has one: the source profile is the
+ * user's own ~/.claude, and no other CLI reads the variable.
+ */
+export function profileSetupToken(profile: ProfileConfig, profilePath: string): string | null {
+  if (profile.is_source || (profile.cli ?? 'claude') !== 'claude') return null;
+  return loadProfileEnv(profile, profilePath)[SETUP_TOKEN_ENV] || null;
+}
+
 export interface RunParams {
   cli: string;
   args: string[];

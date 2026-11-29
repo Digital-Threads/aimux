@@ -149,3 +149,49 @@ describe('buildSwitchEnv carries the profile model', () => {
     expect(() => buildSwitchEnv(agy, 'p')).toThrow(/aimux run p/);
   });
 });
+
+describe('switching between setup-token profiles', () => {
+  // Each profile carries its own CLAUDE_CODE_OAUTH_TOKEN in its .env. A switch must
+  // swap it, and a switch to a profile without one must drop it, or a plain `claude`
+  // keeps running on the previous account.
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'aimux-use-token-')); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+  const config = (): AimuxConfig => {
+    const profiles: Record<string, ProfileConfig> = {};
+    for (const [name, token] of [['a', 'sk-ant-oat01-aaa'], ['b', 'sk-ant-oat01-bbb'], ['plain', '']]) {
+      mkdirSync(join(dir, name), { recursive: true });
+      if (token) writeFileSync(join(dir, name, '.env'), `CLAUDE_CODE_OAUTH_TOKEN=${token}\n`);
+      profiles[name] = { cli: 'claude', path: join(dir, name) };
+    }
+    return { version: 1, shared_source: join(dir, 'src'), profiles, private: [] };
+  };
+
+  /** Eval a chain of switches in one bash, each fed the AIMUX_MANAGED the shell holds
+   *  by then (what `aimux use` reads), and return the token the shell ends up with. */
+  const tokenAfter = (names: string[]): string => {
+    const cfg = config();
+    const bash = (script: string) => execFileSync('bash', ['-c', script], { encoding: 'utf-8' });
+    let script = '';
+    for (const name of names) {
+      const previousManaged = bash(`${script}printf %s "\${AIMUX_MANAGED-}"`);
+      script += renderShellExports({ env: buildSwitchEnv(cfg, name), profileName: name, previousManaged, shell: 'bash' }) + '\n';
+    }
+    return bash(`${script}printf %s "\${CLAUDE_CODE_OAUTH_TOKEN-unset}"`);
+  };
+
+  it('exports the profile token', () => {
+    expect(tokenAfter(['a'])).toBe('sk-ant-oat01-aaa');
+  });
+
+  it('replaces the token when switching to another token profile', () => {
+    expect(tokenAfter(['a', 'b'])).toBe('sk-ant-oat01-bbb');
+    expect(tokenAfter(['b', 'a'])).toBe('sk-ant-oat01-aaa');
+  });
+
+  it('drops the token when switching to a profile without one', () => {
+    expect(tokenAfter(['a', 'plain'])).toBe('unset');
+    expect(tokenAfter(['a', 'plain', 'b'])).toBe('sk-ant-oat01-bbb');
+  });
+});

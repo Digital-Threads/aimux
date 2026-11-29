@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { baseEnvFor, buildRunParams, runProfileHeadless, looksLikeSubcommand, parseDotenv, loadProfileEnv } from './run.js';
+import { baseEnvFor, buildRunParams, runProfileHeadless, looksLikeSubcommand, parseDotenv, loadProfileEnv, profileSetupToken } from './run.js';
 import type { AimuxConfig, ProfileConfig } from '../types/index.js';
 
 function makeConfig(ownExtras?: Partial<ProfileConfig>): AimuxConfig {
@@ -196,6 +196,36 @@ describe('loadProfileEnv', () => {
 
   it('returns an empty object when neither .env nor env block exist', () => {
     expect(loadProfileEnv({ cli: 'claude', path: dir }, dir)).toEqual({});
+  });
+});
+
+describe('profileSetupToken', () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'aimux-setup-token-')); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+  it('reads the token from the profile .env', () => {
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x\n');
+    expect(profileSetupToken({ cli: 'claude', path: dir }, dir)).toBe('sk-ant-oat01-x');
+  });
+
+  it('lets the config env: block win, as it does when claude starts', () => {
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-dotenv\n');
+    expect(profileSetupToken({ cli: 'claude', path: dir, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-yaml' } }, dir)).toBe('sk-ant-oat01-yaml');
+  });
+
+  it('treats an unset cli as claude', () => {
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x\n');
+    expect(profileSetupToken({ path: dir } as ProfileConfig, dir)).toBe('sk-ant-oat01-x');
+  });
+
+  it('is null with no token, an empty one, for the source profile, or for another CLI', () => {
+    expect(profileSetupToken({ cli: 'claude', path: dir }, dir)).toBeNull();
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=\n');
+    expect(profileSetupToken({ cli: 'claude', path: dir }, dir)).toBeNull();
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x\n');
+    expect(profileSetupToken({ cli: 'claude', path: dir, is_source: true }, dir)).toBeNull();
+    expect(profileSetupToken({ cli: 'codex', path: dir }, dir)).toBeNull();
   });
 });
 

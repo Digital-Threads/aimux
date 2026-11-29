@@ -83,7 +83,7 @@ const LOGIN_NOTICE_MS = 7 * 24 * 60 * 60_000;
 
 /** One subscription: its windows, each named as claude's own status line names them;
  *  one it does not have (codex's 5-hour one) is left out. */
-export type Cell = { name: string; isExpired: boolean; loginEndsAt?: number; windows: { label: string; pct: number; resetsAt?: number }[] };
+export type Cell = { name: string; isExpired: boolean; loginEndsAt?: number; setupToken?: boolean; windows: { label: string; pct: number; resetsAt?: number }[] };
 
 /**
  * The session's own subscription first, wherever it sits in the profile list, then
@@ -97,6 +97,7 @@ export function cells(view: View): Cell[] {
     name,
     isExpired,
     loginEndsAt: probe?.loginEndsAt,
+    ...(probe?.setupToken && { setupToken: true }),
     windows: [
       ...(usage?.fiveHourPct != null ? [{ label: '5h', pct: usage.fiveHourPct, resetsAt: usage.fiveHourResetsAt }] : []),
       ...(usage?.weeklyPct != null ? [{ label: '7d', pct: usage.weeklyPct, resetsAt: usage.weeklyResetsAt }] : []),
@@ -121,6 +122,8 @@ export function table(view: View): string {
     const name = `${i === 0 ? '▸' : ' '} ${c.name.padEnd(width)}`;
     // Past its own end a login can't be renewed by a run, only by signing in again.
     const hasEnded = c.loginEndsAt !== undefined && c.loginEndsAt <= view.now;
+    // A setup-token turned away is revoked or past its year: no run renews it.
+    if (c.isExpired && c.setupToken) return `${name}  setup-token turned away — replace it: aimux profile update ${c.name} --token`;
     if (c.isExpired) return hasEnded ? `${name}  login ended — sign in again: aimux auth login ${c.name}` : `${name}  login expired — run: aimux run ${c.name}`;
     if (c.windows.length === 0) return `${name}  no figures right now`;
 

@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Profiles that log in with `claude setup-token`.** `aimux profile add <name> --token`
+  asks for the token with no echo (or reads it from a pipe) and saves it to the
+  profile's `.env` as `CLAUDE_CODE_OAUTH_TOKEN`, chmod 600, so `aimux run` and
+  `aimux use` start claude on that account without a browser login, and switching
+  between several such profiles swaps the token. `aimux profile update <name> --token`
+  replaces one. A pasted API key, a token cut by a line break, or `--token` with
+  `--api`, `--provider`, another CLI or the source profile is refused, and no message
+  repeats the token. The token can come from a file too:
+  `aimux profile add <name> --token < token.env`.
+  - `aimux status` counts such a profile as logged in (`✓ token`) and shows its 5h/7d
+    usage, so `aimux run --auto` and `aimux split` take it in. A setup-token can run
+    models and nothing else (the usage endpoint wants the `user:profile` scope it
+    lacks), so its windows come from the headers of one 1-token request, and nothing
+    is renewed. A token turned away says to replace it, not to run the CLI.
+  - `aimux auth login` refuses a token profile, since claude would keep using the token
+    over the browser login it saved.
+  - `aimux run` and `aimux use` warn when the shell carries a `CLAUDE_CODE_OAUTH_TOKEN`
+    of its own (from an rc file) that would win over the profile's login.
+
 ## [0.35.1] - 2026-11-06
 
 ### Fixed

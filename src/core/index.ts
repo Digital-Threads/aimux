@@ -51,7 +51,7 @@ export {
 
 export type { DetectedDir, InitResult } from './init.js';
 
-export { baseEnvFor, buildRunParams, launchProfile, runProfileHeadless, looksLikeSubcommand, parseDotenv, loadProfileEnv } from './run.js';
+export { baseEnvFor, buildRunParams, launchProfile, runProfileHeadless, looksLikeSubcommand, parseDotenv, loadProfileEnv, profileSetupToken } from './run.js';
 export type { RunOptions, RunParams, HeadlessOptions, HeadlessResult } from './run.js';
 export { adapterFor } from './adapters/index.js';
 export type { CliAdapter } from './adapters/index.js';
@@ -63,6 +63,13 @@ export type { OpenSessionOptions, SessionEvent, TurnResult, LiveSession } from '
 export {
   collectApiCredentials,
   collectProviderCredentials,
+  collectSetupToken,
+  validateSetupToken,
+  extractSetupToken,
+  setupTokenAddError,
+  setupTokenUpdateError,
+  inheritedSetupTokenWarning,
+  SETUP_TOKEN_ENV,
   providerEnv,
   PROVIDER_PRESETS,
   writeProfileDotEnv,
