@@ -69,6 +69,7 @@ export {
   setupTokenAddError,
   setupTokenUpdateError,
   inheritedSetupTokenWarning,
+  shellTokenToDrop,
   SETUP_TOKEN_ENV,
   providerEnv,
   PROVIDER_PRESETS,

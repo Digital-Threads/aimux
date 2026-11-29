@@ -2,8 +2,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, statSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { writeProfileDotEnv, mergeProfileDotEnv, checkDotenvPermissions, isAffirmative, seedClaudeOnboarding, seedApiClaudeJson, validateSetupToken, extractSetupToken, setupTokenAddError, setupTokenUpdateError, inheritedSetupTokenWarning, SETUP_TOKEN_ENV } from './apiProfile.js';
+import { writeProfileDotEnv, mergeProfileDotEnv, checkDotenvPermissions, isAffirmative, seedClaudeOnboarding, seedApiClaudeJson, validateSetupToken, extractSetupToken, setupTokenAddError, setupTokenUpdateError, inheritedSetupTokenWarning, shellTokenToDrop, SETUP_TOKEN_ENV } from './apiProfile.js';
 import { parseDotenv } from './run.js';
+import type { ProfileConfig } from '../types/index.js';
 
 describe('isAffirmative', () => {
   it('is true only for an explicit yes (any case), false for everything else', () => {
@@ -301,6 +302,31 @@ describe('inheritedSetupTokenWarning', () => {
 
   it('stays quiet for another CLI, which never reads the token', () => {
     expect(inheritedSetupTokenWarning('c', {}, 'codex', shellToken)).toBeNull();
+  });
+});
+
+describe('shellTokenToDrop', () => {
+  const shellToken = { [SETUP_TOKEN_ENV]: TOKEN };
+  const work: ProfileConfig = { cli: 'claude', path: '/p/work' };
+
+  it('drops a token from outside aimux for a profile without one', () => {
+    expect(shellTokenToDrop(work, {}, shellToken)).toBe(true);
+    expect(shellTokenToDrop({ path: '/p/work' } as ProfileConfig, {}, shellToken)).toBe(true); // cli defaults to claude
+  });
+
+  it('keeps it for the source profile, the user\'s own environment', () => {
+    expect(shellTokenToDrop({ cli: 'claude', path: '/h/.claude', is_source: true }, {}, shellToken)).toBe(false);
+  });
+
+  it('has nothing to drop when the profile exports its own, or aimux set the one there', () => {
+    expect(shellTokenToDrop(work, { [SETUP_TOKEN_ENV]: 'own' }, shellToken)).toBe(false);
+    expect(shellTokenToDrop(work, {}, { ...shellToken, AIMUX_MANAGED: `${SETUP_TOKEN_ENV} AIMUX_PROFILE` })).toBe(false);
+  });
+
+  it('has nothing to drop with no token in the shell, or for another CLI', () => {
+    expect(shellTokenToDrop(work, {}, {})).toBe(false);
+    expect(shellTokenToDrop(work, {}, { [SETUP_TOKEN_ENV]: '' })).toBe(false);
+    expect(shellTokenToDrop({ cli: 'codex', path: '/p/cx' }, {}, shellToken)).toBe(false);
   });
 });
 

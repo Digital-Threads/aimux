@@ -267,13 +267,31 @@ describe('switching and running setup-token profiles', () => {
     expect(shellAfter(['a', 'main']).token).toBe('unset');
   });
 
-  it('`aimux use` warns about a token from the shell rc only where it would win', () => {
-    expect(shellAfter(['plain'], { CLAUDE_CODE_OAUTH_TOKEN: SHELL_TOKEN }).stderr).toContain("instead of 'plain's own login");
+  it('`aimux use` unsets a token from the shell rc for a profile without one, and says so', () => {
+    const rc = { CLAUDE_CODE_OAUTH_TOKEN: SHELL_TOKEN };
+    const plain = shellAfter(['plain'], rc);
+    expect(plain.token).toBe('unset');
+    expect(plain.stderr).toContain('Unset CLAUDE_CODE_OAUTH_TOKEN in this shell');
+    expect(plain.stderr).not.toContain('⚠'); // handled, so no warning on top
+    expect(plain.stderr).not.toContain(SHELL_TOKEN);
+    // gone for good in this shell: nothing brings it back on the way to main
+    expect(shellAfter(['plain', 'main'], rc).token).toBe('unset');
+    expect(shellAfter(['plain', 'a'], rc).token).toBe(TOKEN_A);
+  });
+
+  it('`aimux use` of a token profile replaces the rc token without a word about it', () => {
     const own = shellAfter(['a'], { CLAUDE_CODE_OAUTH_TOKEN: SHELL_TOKEN });
     expect(own.token).toBe(TOKEN_A);
     expect(own.stderr).not.toContain('instead of');
-    // aimux's own token from a previous switch is dropped, so no warning for it
-    expect(shellAfter(['a', 'plain']).stderr).not.toContain('instead of');
+    expect(own.stderr).not.toContain('Unset CLAUDE_CODE_OAUTH_TOKEN');
+    // aimux's own token from a previous switch is dropped as managed, no notice for it
+    expect(shellAfter(['a', 'plain']).stderr).not.toMatch(/instead of|Unset CLAUDE_CODE_OAUTH_TOKEN/);
+  });
+
+  it('`aimux use main` keeps the rc token, the user\'s own environment, and warns it wins', () => {
+    const r = shellAfter(['main'], { CLAUDE_CODE_OAUTH_TOKEN: SHELL_TOKEN });
+    expect(r.token).toBe(SHELL_TOKEN);
+    expect(r.stderr).toContain("instead of 'main's own login");
   });
 
   it('`aimux run` starts claude with the profile token and its own config dir', () => {

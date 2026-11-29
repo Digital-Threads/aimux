@@ -56,6 +56,21 @@ describe('renderShellExports', () => {
     expect(out).not.toMatch(/unset.*CLAUDE_CONFIG_DIR/);
   });
 
+  it('unsets a dropped key aimux never set, once, in bash and fish', () => {
+    const out = renderShellExports({ env, profileName: 'work', previousManaged: 'OLD_VAR AIMUX_PROFILE', drop: ['CLAUDE_CODE_OAUTH_TOKEN', 'OLD_VAR'], shell: 'bash' });
+    expect(out).toMatch(/^unset OLD_VAR CLAUDE_CODE_OAUTH_TOKEN$/m);
+    // Not recorded as managed: aimux did not set it, and has nothing to restore.
+    expect(out).not.toMatch(/AIMUX_MANAGED=.*CLAUDE_CODE_OAUTH_TOKEN/);
+    const fish = renderShellExports({ env, profileName: 'work', drop: ['CLAUDE_CODE_OAUTH_TOKEN'], shell: 'fish' });
+    expect(fish).toContain('set -e CLAUDE_CODE_OAUTH_TOKEN');
+  });
+
+  it('never unsets a dropped key the profile itself exports', () => {
+    const out = renderShellExports({ env: { CLAUDE_CODE_OAUTH_TOKEN: 't' }, profileName: 'a', drop: ['CLAUDE_CODE_OAUTH_TOKEN'], shell: 'bash' });
+    expect(out).not.toContain('unset');
+    expect(out).toContain(`export CLAUDE_CODE_OAUTH_TOKEN='t'`);
+  });
+
   it('escapes single quotes in values (posix)', () => {
     const out = renderShellExports({ env: { K: "a'b" }, profileName: 'p', shell: 'bash' });
     expect(out).toContain(`export K='a'\\''b'`);

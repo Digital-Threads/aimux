@@ -14,7 +14,7 @@ import {
   launchProfile, getLastProfile, resolveProfileForDir, recordHistory, getProfile, loadActiveProfile, profileSetupToken,
   looksLikeSubcommand, adapterFor,
   summarizeUsage, usageReport, parseSinceDuration, totalTokens,
-  loadProfileEnv, collectApiCredentials, collectProviderCredentials, collectSetupToken, SETUP_TOKEN_ENV, setupTokenAddError, setupTokenUpdateError, inheritedSetupTokenWarning, PROVIDER_PRESETS, writeProfileDotEnv, mergeProfileDotEnv, checkDotenvPermissions, seedClaudeOnboarding, confirm,
+  loadProfileEnv, collectApiCredentials, collectProviderCredentials, collectSetupToken, SETUP_TOKEN_ENV, setupTokenAddError, setupTokenUpdateError, inheritedSetupTokenWarning, shellTokenToDrop, PROVIDER_PRESETS, writeProfileDotEnv, mergeProfileDotEnv, checkDotenvPermissions, seedClaudeOnboarding, confirm,
   parseShell, buildSwitchEnv, renderShellExports, renderShellInit,
   fetchRateLimits, rateLimitProfiles, pickFreestProfile, limitsSnapshot, claudeVersion, versionAtLeast, RENEW_MIN_CLAUDE, fetchServiceStatus,
   planContinuation, runWithContinuation, fmtPct, openSplit, posixQuote, baseEnvFor,
@@ -674,7 +674,10 @@ program
       }
       const permWarning = checkDotenvPermissions(expandHome(profile_.path));
       if (permWarning) console.error(`\x1b[33m⚠ ${permWarning}\x1b[0m`);
-      const tokenWarning = inheritedSetupTokenWarning(profileName, env, profile_.cli);
+      // A setup-token the shell got from outside aimux is unset for any profile but the
+      // source one, the way `aimux run` leaves it out; the source keeps it, with a warning.
+      const dropToken = shellTokenToDrop(profile_, env);
+      const tokenWarning = dropToken ? null : inheritedSetupTokenWarning(profileName, env, profile_.cli);
       if (tokenWarning) console.error(`\x1b[33m⚠ ${tokenWarning}\x1b[0m`);
 
       recordHistory(process.cwd(), profileName);
@@ -682,8 +685,17 @@ program
       if (options.export) {
         // stdout: ONLY shell code (it gets eval'd). Confirmation goes to stderr.
         process.stdout.write(
-          renderShellExports({ env, profileName, previousManaged: process.env.AIMUX_MANAGED, shell }) + '\n'
+          renderShellExports({
+            env,
+            profileName,
+            previousManaged: process.env.AIMUX_MANAGED,
+            drop: dropToken ? [SETUP_TOKEN_ENV] : [],
+            shell,
+          }) + '\n'
         );
+        if (dropToken) {
+          console.error(`Unset ${SETUP_TOKEN_ENV} in this shell: it did not come from aimux, and claude would have logged in with it instead of '${profileName}'s own login. New shells get it back while your rc file sets it.`);
+        }
         const bits: string[] = [];
         if (env.ANTHROPIC_BASE_URL) {
           try { bits.push(`endpoint ${new URL(env.ANTHROPIC_BASE_URL).host}`); }

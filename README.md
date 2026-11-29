@@ -94,10 +94,10 @@ so it never lands in your shell history. A token profile is an ordinary claude p
   `aimux auth login` refuses a token profile: claude takes the token ahead of any
   browser login, which would be saved and never used.
 - Switching with `aimux use` drops the previous profile's token before it sets the new
-  one. A `CLAUDE_CODE_OAUTH_TOKEN` from your own `.zshrc`/`.bashrc` never reaches a
-  profile `aimux run` starts (the source profile aside, which runs on it and warns). A
-  plain `claude` after `aimux use` still sees it, and `aimux use` warns when it would win
-  over the profile's login, so keep it out of your rc file.
+  one. A `CLAUDE_CODE_OAUTH_TOKEN` from your own `.zshrc`/`.bashrc` never reaches another
+  profile: `aimux run` leaves it out, and `aimux use` unsets it in the shell and says so.
+  Only the source profile runs on it, with a warning. A new shell gets it back from the
+  rc file, so better keep it out of there.
 
 ### Fresh machine (nothing installed)
 

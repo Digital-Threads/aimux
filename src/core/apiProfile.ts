@@ -1,6 +1,7 @@
 import { writeFileSync, readFileSync, existsSync, statSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseDotenv, SETUP_TOKEN_ENV } from './run.js';
+import type { ProfileConfig } from '../types/index.js';
 
 /**
  * Default Claude model IDs offered when configuring a 3rd-party API profile.
@@ -374,10 +375,28 @@ export function inheritedSetupTokenWarning(
   cli: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
-  if ((cli ?? 'claude') !== 'claude') return null;
-  if (!env[SETUP_TOKEN_ENV] || profileEnv[SETUP_TOKEN_ENV] !== undefined) return null;
-  if ((env.AIMUX_MANAGED ?? '').split(/\s+/).includes(SETUP_TOKEN_ENV)) return null;
+  if (!strayShellToken(profileEnv, cli, env)) return null;
   return `${SETUP_TOKEN_ENV} is set in this shell, so claude logs in with it instead of '${profileName}'s own login. Unset it (and drop it from your shell rc file), or give the profile its own token: aimux profile update ${profileName} --token`;
+}
+
+/** The shell holds a setup-token aimux did not set, for a claude profile with none of its own. */
+function strayShellToken(profileEnv: Record<string, string>, cli: string | undefined, env: NodeJS.ProcessEnv): boolean {
+  if ((cli ?? 'claude') !== 'claude') return false;
+  if (!env[SETUP_TOKEN_ENV] || profileEnv[SETUP_TOKEN_ENV] !== undefined) return false;
+  return !(env.AIMUX_MANAGED ?? '').split(/\s+/).includes(SETUP_TOKEN_ENV);
+}
+
+/**
+ * Whether `aimux use` should unset a setup-token the shell got from outside aimux:
+ * left there, a plain `claude` after the switch runs on that token's account, not the
+ * profile's. The source profile keeps it, as `aimux run` does (see baseEnvFor).
+ */
+export function shellTokenToDrop(
+  profile: ProfileConfig,
+  profileEnv: Record<string, string>,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return !profile.is_source && strayShellToken(profileEnv, profile.cli, env);
 }
 
 /**

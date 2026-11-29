@@ -25,9 +25,10 @@ All notable changes to this project are documented here. The format is based on
     over the browser login it saved.
   - A `CLAUDE_CODE_OAUTH_TOKEN` the shell carries on its own (from an rc file) no longer
     reaches any profile but the source: claude took it over the profile's stored login
-    without asking, so `aimux run work` ran on that token's account. A profile with a
-    token of its own still runs on that one. `aimux use` (where a plain `claude` still
-    sees the shell's token) and `aimux run` of the source profile warn instead.
+    without asking, so `aimux run work` ran on that token's account. `aimux run` leaves
+    it out, and `aimux use` unsets it in the shell and says so, so a plain `claude`
+    after the switch logs in as the profile. A profile with a token of its own still
+    runs on that one. The source profile keeps the shell's token, with a warning.
 
 ### Fixed
 - The agents view (respawn, stop, `--bg`, resume) starts a profile's claude with the
