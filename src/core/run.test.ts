@@ -353,6 +353,33 @@ describe('baseEnvFor', () => {
     expect(base.HOME).toBe('/home/u');
   });
 
+  it('drops a setup-token the shell carries on its own, which would beat the profile\'s login', () => {
+    // Not listed in AIMUX_MANAGED: it came from an rc file, not from `aimux use`.
+    const base = baseEnvFor(dt, dtDir, { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-shell', HOME: '/home/u' });
+    expect(base).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(base.HOME).toBe('/home/u');
+  });
+
+  it('leaves a shell setup-token to the source profile and to CLIs that never read it', () => {
+    const shell = { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-shell' };
+    expect(baseEnvFor(main, '/home/u/.claude', shell).CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-shell');
+    const codex: ProfileConfig = { cli: 'codex', path: '/home/u/.aimux/profiles/cx' };
+    expect(baseEnvFor(codex, codex.path, shell).CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-shell');
+  });
+
+  it('a profile with a token of its own still launches on it, over the shell one', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aimux-basetok-'));
+    try {
+      writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-own\n');
+      const config: AimuxConfig = { version: 1, shared_source: '/home/u/.claude', private: [], profiles: { t: { cli: 'claude', path: dir } } };
+      const params = buildRunParams(config, 't');
+      const env = { ...baseEnvFor(config.profiles.t, dir, { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-shell' }), ...params.env };
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-own');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps a config dir that already is this profile\'s own — a source relocated with CLAUDE_CONFIG_DIR', () => {
     const relocated: ProfileConfig = { cli: 'claude', path: '/data/claude', is_source: true };
     expect(baseEnvFor(relocated, '/data/claude', { CLAUDE_CONFIG_DIR: '/data/claude' }).CLAUDE_CONFIG_DIR).toBe('/data/claude');

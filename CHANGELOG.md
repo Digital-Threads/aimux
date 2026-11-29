@@ -23,8 +23,16 @@ All notable changes to this project are documented here. The format is based on
     is renewed. A token turned away says to replace it, not to run the CLI.
   - `aimux auth login` refuses a token profile, since claude would keep using the token
     over the browser login it saved.
-  - `aimux run` and `aimux use` warn when the shell carries a `CLAUDE_CODE_OAUTH_TOKEN`
-    of its own (from an rc file) that would win over the profile's login.
+  - A `CLAUDE_CODE_OAUTH_TOKEN` the shell carries on its own (from an rc file) no longer
+    reaches any profile but the source: claude took it over the profile's stored login
+    without asking, so `aimux run work` ran on that token's account. A profile with a
+    token of its own still runs on that one. `aimux use` (where a plain `claude` still
+    sees the shell's token) and `aimux run` of the source profile warn instead.
+
+### Fixed
+- The agents view (respawn, stop, `--bg`, resume) starts a profile's claude with the
+  profile's `.env`, as `aimux run` does. An API profile resumed from there started with
+  no key.
 
 ## [0.35.1] - 2026-11-06
 

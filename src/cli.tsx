@@ -507,7 +507,9 @@ program
         if (permWarning) {
           console.error(`\x1b[33m⚠ ${permWarning}\x1b[0m`);
         }
-        const tokenWarning = inheritedSetupTokenWarning(name, loadProfileEnv(p, pPath), p.cli);
+        // Other profiles never see a token from the shell (baseEnvFor leaves it out);
+        // the source profile does, and runs on it.
+        const tokenWarning = p.is_source ? inheritedSetupTokenWarning(name, loadProfileEnv(p, pPath), p.cli) : null;
         if (tokenWarning) console.error(`\x1b[33m⚠ ${tokenWarning}\x1b[0m`);
       };
 

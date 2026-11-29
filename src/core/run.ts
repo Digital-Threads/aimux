@@ -124,7 +124,8 @@ export { looksLikeSubcommand } from './subcommand.js';
  * (and listed it in AIMUX_MANAGED), or aimux runs inside a session it launched earlier
  * (CLAUDE_CONFIG_DIR is set for that session). A non-source profile overwrites its
  * config-dir variable anyway; the source profile sets none, so it inherited the other
- * profile's dir — `aimux run main` after `aimux use dt` logged in as dt.
+ * profile's dir — `aimux run main` after `aimux use dt` logged in as dt. A third way
+ * is a setup-token in the shell; see below.
  */
 export function baseEnvFor(
   profile: ProfileConfig,
@@ -144,6 +145,12 @@ export function baseEnvFor(
     const inherited = base[key];
     if (inherited && resolve(expandHome(inherited)) !== resolve(ownDir)) delete base[key];
   }
+
+  // A setup-token the shell carries on its own (an rc file, a CI secret) beats the
+  // profile's stored login without a prompt, so `aimux run work` ran on that token's
+  // account. A profile with a token of its own gets it back from its .env. The source
+  // profile keeps it: that one is the user's own environment.
+  if (!profile.is_source && (profile.cli ?? 'claude') === 'claude') delete base[SETUP_TOKEN_ENV];
 
   return base;
 }

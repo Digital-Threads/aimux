@@ -304,10 +304,19 @@ describe('switching and running setup-token profiles', () => {
     expect(seenEnv().CLAUDE_CODE_OAUTH_TOKEN).toBe(TOKEN_B);
   });
 
-  it('`aimux run` warns when a token from the shell rc would win over the profile login', () => {
+  it('`aimux run` keeps a token from the shell rc away from a profile without one', () => {
     const r = aimux(['run', 'plain', '--', 'doctor'], { env: { CLAUDE_CODE_OAUTH_TOKEN: SHELL_TOKEN } });
-    expect(r.status).toBe(0);
-    expect(r.stderr).toContain("instead of 'plain's own login");
+    expect(r.status, r.stderr).toBe(0);
+    expect(seenEnv().CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(seenEnv().CLAUDE_CONFIG_DIR).toBe(profileDir('plain'));
+    expect(r.stderr).not.toContain('instead of'); // nothing left to warn about
+  });
+
+  it('`aimux run main` keeps the shell token, the user\'s own environment, and warns it wins', () => {
+    const r = aimux(['run', 'main', '--', 'doctor'], { env: { CLAUDE_CODE_OAUTH_TOKEN: SHELL_TOKEN } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(seenEnv().CLAUDE_CODE_OAUTH_TOKEN).toBe(SHELL_TOKEN);
+    expect(r.stderr).toContain("instead of 'main's own login");
     expect(r.stderr).not.toContain(SHELL_TOKEN);
   });
 
