@@ -381,13 +381,9 @@ describe('aimux mod', () => {
 
     expect(runs).toBe(0);
 
-    // The mod passes the band on, and in a test nothing beneath it draws one.
-    let drew = true;
-    try {
-      await band($);
-    } catch {
-      drew = false;
-    }
-    expect(drew).toBe(false);
+    // The mod passes the band on, and in a test nothing beneath it draws one: older
+    // Claude Code harnesses refuse the mount, newer ones draw nothing.
+    const drawn = await band($).then((b) => b.text, () => '');
+    expect(drawn).toBe('');
   });
 });
