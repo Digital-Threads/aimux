@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import * as zlib from 'node:zlib';
 import { basename, join } from 'node:path';
 import { getAimuxDir } from './paths.js';
 import { resolvePricing } from './pricing.js';
@@ -219,6 +220,53 @@ function readLines(fd: number, from: number, onLine: (line: Buffer) => void): { 
  * stopped. A line still being written (no newline yet, not yet valid JSON) is left for
  * the next call.
  */
+/** The start of a file, hashed: tells the file that was read from one put in its place. */
+function headOf(fd: number): string {
+  const buf = Buffer.alloc(HEAD_BYTES);
+  const len = readSync(fd, buf, 0, HEAD_BYTES, 0);
+
+  return createHash('sha1').update(buf.subarray(0, len)).digest('hex');
+}
+
+/** The index kept for a file, if it is still that file's. */
+function savedIndex(filePath: string, head: string): TranscriptIndex | null {
+  try {
+    const saved = JSON.parse(readFileSync(indexPath(filePath), 'utf-8')) as TranscriptIndex;
+    return saved.v === VERSION && saved.head === head && Array.isArray(saved.rows) && typeof saved.lines === 'number' ? saved : null;
+  } catch {
+    return null; // never read before
+  }
+}
+
+/** What reading one more line adds to `index`: the request or model call it records, if any. */
+function lineTaker(index: TranscriptIndex, filePath: string, mtimeMs: number, kind: 'claude' | 'codex'): (line: Buffer) => void {
+  const name = basename(filePath).replace(/\.jsonl$/, '');
+  const codex: CodexState = index.codex ?? { sessionId: '', model: '', cwd: null, total: -1 };
+  if (kind === 'codex') index.codex = codex;
+  const codexId = rolloutId(filePath);
+  // Claude Code writes a request once per block of its reply, the same usage each time.
+  const seen = new Set(kind === 'claude' ? index.rows.map((row) => row.key) : []);
+
+  return (line: Buffer) => {
+    index.lines++;
+
+    let row: UsageRow | null = null;
+    try {
+      if (kind === 'codex') {
+        if (CODEX_MARKERS.some((m) => line.includes(m))) row = codexRowOf(line.toString('utf-8'), codex, codexId, mtimeMs);
+      } else if (!line.subarray(0, REQUEST_RECORD.length).equals(REQUEST_RECORD) && line.includes(MARKER)) {
+        row = rowOf(line.toString('utf-8'), index.lines - 1, name, mtimeMs);
+      }
+    } catch {
+      return; // a line too long to hold as text: nothing a request would be written in
+    }
+    if (!row || seen.has(row.key)) return;
+
+    if (kind === 'claude') seen.add(row.key);
+    index.rows.push(row);
+  };
+}
+
 function readIndexed(filePath: string, mtimeMs: number, kind: 'claude' | 'codex'): TranscriptIndex | null {
   let fd: number;
   try {
@@ -230,45 +278,18 @@ function readIndexed(filePath: string, mtimeMs: number, kind: 'claude' | 'codex'
   let index: TranscriptIndex = { v: VERSION, head: '', offset: 0, lines: 0, rows: [] };
 
   try {
-    const headBuf = Buffer.alloc(HEAD_BYTES);
-    const headLen = readSync(fd, headBuf, 0, HEAD_BYTES, 0);
-    index.head = createHash('sha1').update(headBuf.subarray(0, headLen)).digest('hex');
+    index.head = headOf(fd);
 
-    try {
-      const saved = JSON.parse(readFileSync(indexPath(filePath), 'utf-8')) as TranscriptIndex;
-      // The same start and at least as long as last time: the file that was read, grown.
-      const isSameFile = saved.v === VERSION && saved.head === index.head && saved.offset <= fstatSync(fd).size;
-      if (isSameFile && Array.isArray(saved.rows) && typeof saved.lines === 'number') index = saved;
-    } catch {
-      // never read before, or the file was replaced or cut short: from the top
-    }
+    // A packed rollout is read once, in full and by stream (indexPackedRollout): here only
+    // what that reading kept. It runs to gigabytes, past what can be unpacked at once.
+    if (filePath.endsWith(PACKED)) return savedIndex(filePath, index.head);
+
+    // The same start and at least as long as last time: the file that was read, grown.
+    const saved = savedIndex(filePath, index.head);
+    if (saved && saved.offset <= fstatSync(fd).size) index = saved;
 
     const startedAt = index.offset;
-    const name = basename(filePath).replace(/\.jsonl$/, '');
-    const codex: CodexState = index.codex ?? { sessionId: '', model: '', cwd: null, total: -1 };
-    if (kind === 'codex') index.codex = codex;
-    const codexId = rolloutId(filePath);
-    // Claude Code writes a request once per block of its reply, the same usage each time.
-    const seen = new Set(kind === 'claude' ? index.rows.map((row) => row.key) : []);
-
-    const take = (line: Buffer) => {
-      index.lines++;
-
-      let row: UsageRow | null = null;
-      try {
-        if (kind === 'codex') {
-          if (CODEX_MARKERS.some((m) => line.includes(m))) row = codexRowOf(line.toString('utf-8'), codex, codexId, mtimeMs);
-        } else if (!line.subarray(0, REQUEST_RECORD.length).equals(REQUEST_RECORD) && line.includes(MARKER)) {
-          row = rowOf(line.toString('utf-8'), index.lines - 1, name, mtimeMs);
-        }
-      } catch {
-        return; // a line too long to hold as text: nothing a request would be written in
-      }
-      if (!row || seen.has(row.key)) return;
-
-      if (kind === 'claude') seen.add(row.key);
-      index.rows.push(row);
-    };
+    const take = lineTaker(index, filePath, mtimeMs, kind);
 
     const { offset, tail } = readLines(fd, index.offset, take);
     index.offset = offset;
@@ -310,11 +331,83 @@ function readIndexed(filePath: string, mtimeMs: number, kind: 'claude' | 'codex'
 // rewritten whole when its file grows; pack rows as arrays over a string table if the size
 // or the rewrite of a long-lived session's index starts to show.
 
-/** The session a rollout is named after: `rollout-<date>-<session id>.jsonl`. */
+/** The ending of a rollout codex packed (0.156+): zstd over the same lines. */
+const PACKED = '.jsonl.zst';
+
+/** Whether a file name is a codex rollout's, plain or packed. */
+export function isRolloutName(name: string): boolean {
+  return name.startsWith('rollout-') && (name.endsWith('.jsonl') || name.endsWith(PACKED));
+}
+
+/** The session a rollout is named after: `rollout-<date>-<session id>.jsonl[.zst]`. */
 function rolloutId(filePath: string): string {
-  const name = basename(filePath).replace(/\.jsonl$/, '');
+  const name = basename(filePath).replace(/\.jsonl(\.zst)?$/, '');
 
   return /[0-9a-fA-F-]{36}$/.exec(name)?.[0] ?? name;
+}
+
+/** Whether a packed rollout was read already: what indexPackedRollout kept is still its. */
+export function packedRolloutKept(filePath: string): boolean {
+  try {
+    const fd = openSync(filePath, 'r');
+    try {
+      return savedIndex(filePath, headOf(fd)) !== null;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return true; // gone or unreadable: nothing to read
+  }
+}
+
+/**
+ * Read a packed rollout once, by stream, and keep its model calls the way readIndexed
+ * keeps a plain one's. Packed rollouts run to gigabytes and never change again, so a
+ * scan takes only what was kept. Whether it was read now: false when it was kept
+ * already, or this Node has no zstd (before 22.15).
+ */
+export async function indexPackedRollout(filePath: string, mtimeMs: number): Promise<boolean> {
+  const unpack = (zlib as { createZstdDecompress?: () => NodeJS.ReadWriteStream }).createZstdDecompress;
+  if (!unpack || packedRolloutKept(filePath)) return false;
+
+  let index: TranscriptIndex;
+  try {
+    const fd = openSync(filePath, 'r');
+    try {
+      index = { v: VERSION, head: headOf(fd), offset: 0, lines: 0, rows: [] };
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+
+  const take = lineTaker(index, filePath, mtimeMs, 'codex');
+  const source = createReadStream(filePath);
+  const lines = source.pipe(unpack());
+  source.on('error', (err) => (lines as unknown as { destroy(e: Error): void }).destroy(err));
+
+  try {
+    let carry: Buffer[] = [];
+    for await (const chunk of lines) {
+      const buf = chunk as Buffer;
+      let start = 0;
+      for (let end = buf.indexOf(10); end !== -1; end = buf.indexOf(10, start)) {
+        take(carry.length > 0 ? Buffer.concat([...carry, buf.subarray(start, end)]) : buf.subarray(start, end));
+        carry = [];
+        start = end + 1;
+      }
+      if (start < buf.length) carry.push(Buffer.from(buf.subarray(start)));
+      index.offset += buf.length;
+    }
+    if (carry.length > 0) take(Buffer.concat(carry));
+
+    writeIndexFile(indexPath(filePath), index);
+  } catch {
+    return false; // a damaged file, or a full disk: tried again next time
+  }
+
+  return true;
 }
 
 /** Every request a claude transcript records, each once. */

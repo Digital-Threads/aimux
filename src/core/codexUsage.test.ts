@@ -2,9 +2,10 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { zstdCompressSync } from 'node:zlib';
 import type { AimuxConfig } from '../types/index.js';
 import { setAimuxDir } from './paths.js';
-import { summarizeUsage } from './usage.js';
+import { summarizeUsage, warmCompressedRollouts } from './usage.js';
 
 // A codex rollout: { timestamp, type, payload }. session_meta carries the id,
 // turn_context the model, and event_msg/token_count the cumulative usage.
@@ -141,5 +142,53 @@ describe('codex usage in summarizeUsage', () => {
     const claudeOnly: AimuxConfig = { ...config(), profiles: { main: { cli: 'claude', path: join(dir, 'x'), is_source: true } } };
     const summaries = summarizeUsage(claudeOnly);
     expect(summaries.find((s) => s.profile === 'unknown')).toBeUndefined();
+  });
+});
+
+describe('codex usage from compressed rollouts', () => {
+  // codex 0.156+ packs old sessions into rollout-*.jsonl.zst: most of a long history.
+  let dir: string;
+  const packed = () => join(dir, 'codex', 'sessions', '2026', '06', '28', `rollout-2026-06-28T10-00-00-${UUID}.jsonl.zst`);
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'aimux-codex-zst-'));
+    setAimuxDir(join(dir, 'aimux'));
+    mkdirSync(join(dir, 'codex', 'sessions', '2026', '06', '28'), { recursive: true });
+    writeFileSync(packed(), zstdCompressSync(Buffer.from(rolloutLines('gpt-5-codex', {
+      input_tokens: 10000, cached_input_tokens: 4000, output_tokens: 2000, reasoning_output_tokens: 500, total_tokens: 12000,
+    }))));
+  });
+
+  afterEach(() => {
+    setAimuxDir('');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const config = (): AimuxConfig => ({
+    version: 1,
+    shared_source: join(dir, 'claude-empty'),
+    shared_sources: { codex: join(dir, 'codex') },
+    profiles: { cx: { cli: 'codex', path: join(dir, 'profiles', 'cx') } },
+    private: [],
+  });
+  const unknown = () => summarizeUsage(config()).find((s) => s.profile === 'unknown');
+
+  it('counts a compressed rollout once it was read, and is quiet before', async () => {
+    expect(unknown()?.requests ?? 0).toBe(0);
+
+    expect(await warmCompressedRollouts(config())).toBe(1);
+    expect(unknown()).toMatchObject({ cacheReadInputTokens: 4000, inputTokens: 6000, outputTokens: 2000 });
+  });
+
+  it('reads each compressed rollout only once', async () => {
+    await warmCompressedRollouts(config());
+
+    expect(await warmCompressedRollouts(config())).toBe(0);
+  });
+
+  it('leaves alone rollouts older than the window asked for', async () => {
+    utimesSync(packed(), new Date('2026-01-01'), new Date('2026-01-01'));
+
+    expect(await warmCompressedRollouts(config(), Date.parse('2026-06-01'))).toBe(0);
   });
 });

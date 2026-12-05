@@ -31,6 +31,25 @@ All notable changes to this project are documented here. The format is based on
     runs on that one. The source profile keeps the shell's token, with a warning.
 
 ### Fixed
+- **Packed codex sessions.** codex 0.156+ packs old sessions into
+  `rollout-*.jsonl.zst`; on the maintainer's machine 660 of 692. aimux read only plain
+  rollouts, so usage, cost, the session list and search lost most of codex's history
+  (30 days of one profile: 2,326 requests counted instead of 10,431). A packed session
+  is listed from its start and read once, by stream, for usage, kept like a plain one:
+  `aimux usage` says when it does so, and the first time can take minutes (146 sessions,
+  about 80 seconds). It needs Node 22.15 or newer; on an older one packed sessions are
+  skipped as before.
+- **Claude's newer files beside the private ones.** Claude Code 2.1.32x writes
+  `policy-limits.json.signature.json`, `policy-limits.json.stamp.json`,
+  `remote-settings.json.synced-at` and the like next to the private files, and
+  `remote-settings-consent.json`. Matched by exact name they counted as shared, so
+  `aimux doctor` reported conflicts and a new profile would have got the source
+  account's copies. A private file's companions are now private too.
+- **Prices.** Fable 5.2, now Claude Code's default Fable, costs $8/$40 and reads its
+  cache at $0.20 (it was priced as Fable 5, $10/$50/$1); a newer Fable falls back to it.
+  gpt-6.2-astra ($8/$40), gpt-6.2-sol (codex's default, $2/$10) and gpt-6.1-terra
+  ($1/$5) have rows of their own instead of all priced as gpt-6.1-sol, and gpt-5.6-sol
+  is $5/$30.
 - The agents view (respawn, stop, `--bg`, resume) starts a profile's claude with the
   profile's `.env`, as `aimux run` does. An API profile resumed from there started with
   no key.

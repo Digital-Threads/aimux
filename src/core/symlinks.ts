@@ -251,7 +251,7 @@ export function getSharedElements(config: AimuxConfig): string[] {
   }
   const all = readdirSync(sourcePath);
   const privateSet = new Set(config.private);
-  return all.filter(name => !privateSet.has(name));
+  return all.filter(name => adapterFor('claude').isShared(name, privateSet));
 }
 
 export function getPrivateElements(config: AimuxConfig): string[] {
@@ -259,7 +259,7 @@ export function getPrivateElements(config: AimuxConfig): string[] {
   if (!existsSync(sourcePath)) return config.private;
   const all = readdirSync(sourcePath);
   const privateSet = new Set(config.private);
-  return all.filter(name => privateSet.has(name));
+  return all.filter(name => !adapterFor('claude').isShared(name, privateSet));
 }
 
 /**

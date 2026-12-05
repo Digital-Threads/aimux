@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { zstdCompressSync } from 'node:zlib';
 import { scanCodexInteractive } from './codexSessionScanner.js';
 
 const TEST_DIR = join(tmpdir(), `aimux-codex-scan-${Date.now()}`);
@@ -86,5 +87,32 @@ describe('scanCodexInteractive', () => {
     // A 100-day window cutoff in the FUTURE relative to mtime would exclude it.
     const excluded = scanCodexInteractive(SRC, { now: now + 100 * day, windowDays: 1 });
     expect(excluded).toHaveLength(0);
+  });
+});
+
+describe('scanCodexInteractive and compressed rollouts', () => {
+  // codex 0.156+ packs old sessions into rollout-*.jsonl.zst; the start is enough to list one.
+  const ID = '44444444-4444-4444-4444-444444444444';
+  const records = [
+    { timestamp: '2026-06-20T08:00:00.000Z', type: 'session_meta', payload: { id: ID, cwd: '/packed' } },
+    { timestamp: '2026-06-20T08:00:01.000Z', type: 'response_item', payload: { role: 'user', content: [{ type: 'input_text', text: 'ship the fix' }] } },
+  ];
+  const dir = () => join(SRC, 'sessions', '2026', '06', '20');
+  const pack = (file: string) => {
+    mkdirSync(dir(), { recursive: true });
+    writeFileSync(join(dir(), file), zstdCompressSync(Buffer.from(records.map((r) => JSON.stringify(r)).join('\n') + '\n')));
+  };
+
+  it('lists a compressed session with its id, folder and first prompt', () => {
+    pack(`rollout-2026-06-20T08-00-00-${ID}.jsonl.zst`);
+
+    expect(scanCodexInteractive(SRC)).toMatchObject([{ sessionId: ID, cwd: '/packed', intent: 'ship the fix' }]);
+  });
+
+  it('lists a session once while codex still has both its plain and packed file', () => {
+    pack(`rollout-2026-06-20T08-00-00-${ID}.jsonl.zst`);
+    rollout(dir(), `rollout-2026-06-20T08-00-00-${ID}.jsonl`, records);
+
+    expect(scanCodexInteractive(SRC)).toHaveLength(1);
   });
 });

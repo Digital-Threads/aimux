@@ -9,7 +9,7 @@ import { buildProfileSessionMap } from './profileSessionMap.js';
 import { parseSessionJsonl, quickFirstLineType } from './sessionScanner.js';
 import { listRolloutFiles } from './codexSessionScanner.js';
 import { estimateCost } from './pricing.js';
-import { codexCalls, helperUsage, openScanNotes, usageRows, type CodexCalls, type UsageRow } from './transcriptIndex.js';
+import { codexCalls, helperUsage, indexPackedRollout, openScanNotes, packedRolloutKept, usageRows, type CodexCalls, type UsageRow } from './transcriptIndex.js';
 
 export interface UsageTotals {
   inputTokens: number;
@@ -310,6 +310,34 @@ function codexPromptOwners(config: AimuxConfig): Map<string, SessionOwner[]> {
   return owners;
 }
 
+/**
+ * Read, once and by stream, the packed codex rollouts (codex 0.156+ packs old sessions
+ * into rollout-*.jsonl.zst) that a scan since `sinceMs` needs and none has read yet: a
+ * scan is synchronous and takes only what that reading kept. `onStart` hears how many
+ * there are before a reading that can take minutes. Answers how many were read.
+ */
+export async function warmCompressedRollouts(config: AimuxConfig, sinceMs?: number, onStart?: (pending: number) => void): Promise<number> {
+  if (!Object.values(config.profiles).some((p) => p.cli === 'codex')) return 0;
+
+  const pending = listRolloutFiles(join(expandHome(sourceFor(config, 'codex')), 'sessions')).flatMap((file) => {
+    if (!file.endsWith('.jsonl.zst')) return [];
+    try {
+      const { mtimeMs } = statSync(file);
+      return (sinceMs === undefined || mtimeMs >= sinceMs) && !packedRolloutKept(file) ? [{ file, mtimeMs }] : [];
+    } catch {
+      return [];
+    }
+  });
+  if (pending.length > 0) onStart?.(pending.length);
+
+  let read = 0;
+  for (const { file, mtimeMs } of pending) {
+    if (await indexPackedRollout(file, mtimeMs)) read++;
+  }
+
+  return read;
+}
+
 // codex: one record per model call, read from the session's rollout JSONL.
 function collectCodexUsageRecords(config: AimuxConfig, options: UsageOptions, met: Set<string>): UsageRecord[] {
   const sessionsRoot = join(expandHome(sourceFor(config, 'codex')), 'sessions');
@@ -321,8 +349,8 @@ function collectCodexUsageRecords(config: AimuxConfig, options: UsageOptions, me
   const owners = codexPromptOwners(config);
 
   const files = listRolloutFiles(sessionsRoot);
-  // rollout-<date>-<session id>.jsonl: a session's file is found by name, none opened.
-  const fileOf = new Map(files.map((file) => [/([0-9a-fA-F-]{36})\.jsonl$/.exec(file)?.[1] ?? file, file]));
+  // rollout-<date>-<session id>.jsonl[.zst]: a session's file is found by name, none opened.
+  const fileOf = new Map(files.map((file) => [/([0-9a-fA-F-]{36})\.jsonl(?:\.zst)?$/.exec(file)?.[1] ?? file, file]));
   const read = new Map<string, CodexCalls | null>();
   const callsOf = (filePath: string): CodexCalls | null => {
     if (!read.has(filePath)) {

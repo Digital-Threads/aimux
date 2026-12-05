@@ -36,6 +36,9 @@ export const DEFAULT_PRIVATE_ELEMENTS = [
   'policy-limits.json',
   'mcp-needs-auth-cache.json',
   'remote-settings.json',
+  // The account's answers to managed remote settings (Claude Code 2.1.32x).
+  'remote-settings-consent.json',
+  'remote-settings-helper-consent',
   'settings.local.json',
   'stats-cache.json',
   'statsig',

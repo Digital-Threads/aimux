@@ -73,7 +73,7 @@ describe('estimateCost', () => {
 });
 
 describe('official list prices', () => {
-  // Checked 2026-09-30 (Claude rows again 2026-11-06) against docs.claude.com pricing, developers.openai.com pricing
+  // Checked 2026-09-30 (Claude rows again 2026-11-06, Fable 5.2 and gpt-6.x 2026-12-05) against docs.claude.com pricing, developers.openai.com pricing
   // and api-docs.deepseek.com pricing. One case per model, not per family: the
   // families no longer share a price — Opus 4.5+ costs a third of Opus 4.1, and
   // Opus 5.5 reads its cache at 0.05× input, not the old 0.1× convention.
@@ -93,17 +93,22 @@ describe('official list prices', () => {
     ['claude-sonnet-5-5', { ...sonnet5, cacheRead: 0.1 }],
     ['claude-sonnet-5', sonnet5],
     ['claude-sonnet-4-6', { input: 3, cacheWrite: 3.75, cacheRead: 0.3, output: 15 }],
+    ['claude-fable-5-2', { input: 8, cacheWrite: 10, cacheRead: 0.2, output: 40 }],
     ['claude-fable-5-1', { input: 10, cacheWrite: 12.5, cacheRead: 0.25, output: 50 }],
+    ['claude-fable', { input: 8, cacheWrite: 10, cacheRead: 0.2, output: 40 }],
     ['claude-haiku-4-5', { input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5 }],
     ['claude-haiku-5-5', {
       input: 0.1, cacheWrite: 0.125, cacheRead: 0.01, output: 0.5,
       longPrompt: { tokens: 100_000, pricing: { input: 0.5, cacheWrite: 0.625, cacheRead: 0.05, output: 2.5 } },
     }],
+    ['gpt-6.2-astra', { input: 8, cacheWrite: 10, cacheRead: 0.4, output: 40 }],
+    ['gpt-6.2-sol', { input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 }],
+    ['gpt-6.1-terra', { input: 1, cacheWrite: 1.25, cacheRead: 0.05, output: 5 }],
     ['gpt-6.1-sol', { input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 }],
     ['gpt-6-sol', { input: 2, cacheWrite: 2.5, cacheRead: 0.2, output: 10 }],
     ['gpt-6-luna', { input: 0.1, cacheWrite: 0.125, cacheRead: 0.01, output: 0.5 }],
     ['gpt-6-astra', { input: 10, cacheWrite: 12.5, cacheRead: 1, output: 50 }],
-    ['gpt-5.6-sol', { input: 4, cacheWrite: 5, cacheRead: 0.4, output: 20 }],
+    ['gpt-5.6-sol', { input: 5, cacheWrite: 6.25, cacheRead: 0.5, output: 30 }],
     ['deepseek-flash', deepseekFlash],
     // Retired name: DeepSeek still accepts it, serves it with Flash and bills Flash.
     ['deepseek-v4-flash', deepseekFlash],

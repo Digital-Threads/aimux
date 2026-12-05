@@ -28,7 +28,9 @@ export const claudeAdapter: CliAdapter = {
   },
 
   isShared(entry, configPrivate) {
-    return !configPrivate.has(entry);
+    // A private file's companions (`policy-limits.json.signature.json`, `remote-settings.json.synced-at`)
+    // belong to the same account: Claude Code writes them beside it.
+    return !configPrivate.has(entry) && ![...configPrivate].some((p) => entry.startsWith(`${p}.`));
   },
 
   authArgs() {

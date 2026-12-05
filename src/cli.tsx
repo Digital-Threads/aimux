@@ -13,7 +13,7 @@ import {
   syncProfile, syncAllProfiles, checkAllProfiles,
   launchProfile, getLastProfile, resolveProfileForDir, recordHistory, getProfile, loadActiveProfile, profileSetupToken,
   looksLikeSubcommand, adapterFor,
-  summarizeUsage, usageReport, parseSinceDuration, totalTokens,
+  summarizeUsage, usageReport, parseSinceDuration, totalTokens, warmCompressedRollouts,
   loadProfileEnv, collectApiCredentials, collectProviderCredentials, collectSetupToken, SETUP_TOKEN_ENV, setupTokenAddError, setupTokenUpdateError, inheritedSetupTokenWarning, shellTokenToDrop, PROVIDER_PRESETS, writeProfileDotEnv, mergeProfileDotEnv, checkDotenvPermissions, seedClaudeOnboarding, confirm,
   parseShell, buildSwitchEnv, renderShellExports, renderShellInit,
   fetchRateLimits, rateLimitProfiles, pickFreestProfile, limitsSnapshot, claudeVersion, versionAtLeast, RENEW_MIN_CLAUDE, fetchServiceStatus,
@@ -297,6 +297,8 @@ program
       const config = requireConfig();
       const profile = options.profile ? resolveProfile(config, options.profile) : undefined;
       const sinceMs = options.all ? undefined : parseSinceDuration(options.since);
+      // Codex packs old sessions; each packed one is read once, by stream, before the scan.
+      await warmCompressedRollouts(config, sinceMs, (n) => console.error(`Reading ${n} packed codex session${n === 1 ? '' : 's'} once; the first time can take a few minutes…`));
       if (options.json) {
         console.log(JSON.stringify({ since: options.all ? 'all' : options.since, ...usageReport(config, { profile, sinceMs, byHour: options.hourly }) }));
         return;

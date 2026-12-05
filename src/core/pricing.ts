@@ -38,7 +38,7 @@ function thirdParty(input: number, output: number): ModelPricing {
   return { input, cacheWrite: input, cacheRead: input * 0.1, output };
 }
 
-// List prices checked 2026-09-30 (Claude rows again 2026-11-06) against docs.claude.com,
+// List prices checked 2026-09-30 (Claude rows again 2026-11-06, Fable 5.2 and gpt-6.x 2026-12-05) against docs.claude.com,
 // developers.openai.com and api-docs.deepseek.com. Families no longer share one price,
 // so each is its own row.
 const OPUS_5_5 = claudeTier(4, 20, 0.2);
@@ -47,6 +47,7 @@ const OPUS_4_AND_4_1 = claudeTier(15, 75, 1.5);
 const SONNET_5_5 = claudeTier(2, 10, 0.1);
 const SONNET_5 = claudeTier(2, 10, 0.2);
 const SONNET_4 = claudeTier(3, 15, 0.3);
+const FABLE_5_2 = claudeTier(8, 40, 0.2);
 const FABLE_5_1 = claudeTier(10, 50, 0.25);
 const FABLE_5 = claudeTier(10, 50, 1);
 const HAIKU_5_5: ModelPricing = {
@@ -55,6 +56,7 @@ const HAIKU_5_5: ModelPricing = {
 };
 const HAIKU_4_5 = claudeTier(1, 5, 0.1);
 
+const GPT_6_2_SOL = openaiTier(2, 0.1, 2.5, 10);
 const GPT_6_1_SOL = openaiTier(2, 0.1, 2.5, 10);
 
 // DeepSeek bills a cache miss as plain input (no write surcharge) and reads its cache
@@ -96,9 +98,10 @@ const FAMILY_PREFIXES: Array<[string, ModelPricing]> = [
   ['claude-sonnet-5', SONNET_5],
   ['claude-sonnet-4', SONNET_4],
   ['claude-sonnet', SONNET_5],
+  ['claude-fable-5-2', FABLE_5_2],
   ['claude-fable-5-1', FABLE_5_1],
   ['claude-fable-5', FABLE_5],
-  ['claude-fable', FABLE_5_1],
+  ['claude-fable', FABLE_5_2],
   ['claude-haiku-5-5', HAIKU_5_5],
   ['claude-haiku', HAIKU_4_5],
   ['glm-4', thirdParty(0.6, 2.2)],
@@ -110,12 +113,15 @@ const FAMILY_PREFIXES: Array<[string, ModelPricing]> = [
   ['deepseek-reasoner', thirdParty(0.55, 2.19)],
   ['deepseek', thirdParty(0.27, 1.1)],
   ['qwen', thirdParty(1.6, 6.4)],
+  ['gpt-6.2-astra', openaiTier(8, 0.4, 10, 40)],
+  ['gpt-6.2-sol', GPT_6_2_SOL],
+  ['gpt-6.1-terra', openaiTier(1, 0.05, 1.25, 5)],
   ['gpt-6.1-sol', GPT_6_1_SOL],
   ['gpt-6-astra', openaiTier(10, 1, 12.5, 50)],
   ['gpt-6-sol', openaiTier(2, 0.2, 2.5, 10)],
   ['gpt-6-luna', openaiTier(0.1, 0.01, 0.125, 0.5)],
-  ['gpt-6', GPT_6_1_SOL], // an unreleased gpt-6.x: price it like codex's current default
-  ['gpt-5.6-sol', openaiTier(4, 0.4, 5, 20)],
+  ['gpt-6', GPT_6_2_SOL], // an unreleased gpt-6.x: price it like codex's current default
+  ['gpt-5.6-sol', openaiTier(5, 0.5, 6.25, 30)],
   ['gpt-5.6-terra', openaiTier(2, 0.2, 2.5, 12)],
   ['gpt-5.6-luna', openaiTier(0.2, 0.02, 0.25, 1.2)],
   // Longest-first so a codex point-release wins over the bare gpt-5 family.
