@@ -71,9 +71,10 @@ function wantsNoDaemon(firstArg: string | undefined): boolean {
 }
 
 // Codex subcommands that accept `-p` (runtime). Management subcommands (plugin, doctor,
-// login, logout, update, completion) reject it, so the overlay is skipped for them.
+// login, logout, update, completion) reject it, so the overlay is skipped for them, and so
+// do `agents` and `cloud` (codex 0.169).
 const CODEX_RUNTIME_SUBCOMMANDS = new Set([
-  'exec', 'review', 'resume', 'archive', 'unarchive', 'fork', 'mcp', 'sandbox',
+  'exec', 'review', 'resume', 'archive', 'unarchive', 'fork', 'mcp', 'sandbox', 'queue', 'delete',
 ]);
 
 function isRuntimeInvocation(firstArg: string | undefined): boolean {

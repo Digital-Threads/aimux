@@ -36,6 +36,7 @@ function launchedByAimux(on: On, answer = ran(JSON.stringify(LIMITS)), draft = '
   engineBeneath(on);
   const seen = {
     toasts: [] as string[],
+    toastKeys: [] as (string | undefined)[],
     runs: [] as (readonly string[])[],
     filled: [] as string[],
     written: [] as [string, string][],
@@ -48,6 +49,7 @@ function launchedByAimux(on: On, answer = ran(JSON.stringify(LIMITS)), draft = '
   });
   on('ui.toast', (_$, e) => {
     seen.toasts.push(e.text);
+    seen.toastKeys.push(e.place === 'bar' ? e.key : undefined);
     return { value: undefined };
   });
   on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }));
@@ -142,6 +144,8 @@ describe('aimux mod', () => {
       'dt has used 92% of its 5-hour window (resets in 2h 10m). Freest now: main (5h 13%, 7d 17%). '
         + 'When this one runs out, aimux will offer to move this conversation there.',
     ]);
+    // One line on the bar by the prompt, under one key: the next notice replaces it.
+    expect(seen.toastKeys).toEqual(['limits']);
   });
 
   test('names no subscription that has less room than this one', async ($, on) => {
@@ -371,6 +375,8 @@ describe('aimux mod', () => {
     await $.command.run({ ...EXIT, command: 'aimux' });
 
     expect(seen.toasts.filter((t) => t.includes('Fable'))).toEqual(['dt has used 92% of its weekly Fable limit. Other models are not counted against it.']);
+    // A key of its own: it doesn't push the session's own limit notice off the bar.
+    expect(seen.toastKeys.at(-1)).toBe('limits-Fable');
   });
 
   test("puts Anthropic's own trouble at the top of the table, and nothing while all is well", () => {

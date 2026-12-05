@@ -214,7 +214,7 @@ subscription in a band above the prompt, the one it runs on first:
   asking again.
 - **`/aimux`** prints the whole table, each window with its reset time.
 
-It is a Claude Code mod (Claude Code 2.1.287 or newer), loaded only into the sessions
+It is a Claude Code mod (Claude Code 2.1.333 or newer), loaded only into the sessions
 aimux starts; `AIMUX_NO_MOD=1` turns it off. The same figures are available to scripts
 as `aimux status --json`.
 

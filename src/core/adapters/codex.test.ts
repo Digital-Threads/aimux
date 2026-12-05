@@ -99,6 +99,17 @@ describe('codex session-index DB sharing', () => {
   });
 });
 
+describe('codex subcommands and the aimux overlay', () => {
+  // codex 0.16x added queue and delete, which take -p like exec; agents and cloud do not.
+  it('gives queue and delete the overlay, and leaves agents and cloud without it', () => {
+    const a = adapterFor('codex');
+    expect(a.globalArgs('queue')).toEqual(['-p', 'aimux']);
+    expect(a.globalArgs('delete')).toEqual(['-p', 'aimux']);
+    expect(a.globalArgs('agents')).toEqual([]);
+    expect(a.globalArgs('cloud')).toEqual([]);
+  });
+});
+
 describe('resumeArgs', () => {
   it('codex resumes via "resume <id>" (overlay added by globalArgs; no fork flag)', () => {
     // resumeArgs no longer hardcodes -p; the single injection point is globalArgs(),

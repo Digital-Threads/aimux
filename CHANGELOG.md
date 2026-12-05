@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.36.0] - 2026-12-05
 
 ### Added
 - **Profiles that log in with `claude setup-token`.** `aimux profile add <name> --token`
@@ -29,6 +29,15 @@ All notable changes to this project are documented here. The format is based on
     it out, and `aimux use` unsets it in the shell and says so, so a plain `claude`
     after the switch logs in as the profile. A profile with a token of its own still
     runs on that one. The source profile keeps the shell's token, with a warning.
+
+### Changed
+- **The mod's notices replace each other.** Its warnings (90% of a window, a spent one,
+  the offer to move, a model's own week) are one line on the bar by the prompt, each
+  kind under its own key, so a newer one replaces the last instead of piling up as
+  boxes. The mod now states Claude Code 2.1.333 or newer, which that needs; an older
+  Claude Code leaves the mod off rather than half-working. It has a version (1.0.0).
+- **codex `queue` and `delete`** get the aimux overlay (`-p aimux`) as `exec` does, since
+  codex 0.16x takes it there; `agents` and `cloud` do not take it and stay without.
 
 ### Fixed
 - **Packed codex sessions.** codex 0.156+ packs old sessions into

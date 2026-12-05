@@ -231,7 +231,7 @@ async function warnScoped($: EngineInterface) {
     if (w.pct < WARN_AT || warned.has(at)) continue;
 
     warned.add(at);
-    $.ui.toast(`${current} has used ${w.pct}% of its weekly ${w.name} limit${resetsIn(w.resetsAt, now)}. Other models are not counted against it.`, { timeoutMs: 15_000 });
+    notice($, `${current} has used ${w.pct}% of its weekly ${w.name} limit${resetsIn(w.resetsAt, now)}. Other models are not counted against it.`, 15_000, `limits-${w.name}`);
   }
 }
 
@@ -250,6 +250,12 @@ async function report($: EngineInterface): Promise<string> {
   return isFresh ? table(now) : `${table(now)}\n(aimux could not be reached just now — these are the last figures it gave)`;
 }
 
+/** A line on the bar by the prompt under `key`: the next notice with that key replaces it
+ *  where it stands instead of stacking up (Claude Code 2.1.333). */
+function notice($: EngineInterface, text: string, timeoutMs: number, key = 'limits') {
+  $.ui.toast(text, { timeoutMs, place: 'bar', key });
+}
+
 /** The window is spent: name where to go, and put `/exit` where one Enter runs it. */
 async function offerMove($: EngineInterface, window: SessionRateLimit, now: number) {
   if (!current) return;
@@ -257,7 +263,7 @@ async function offerMove($: EngineInterface, window: SessionRateLimit, now: numb
   const head = `${current} is out of its ${windowName(window)} window${resetsIn(parseTime(window.resetsAt), now)}.`;
   const next = freest(others, current, 100);
   if (!next) {
-    $.ui.toast(`${head} No other claude subscription has room right now.`, { timeoutMs: 30_000 });
+    notice($, `${head} No other claude subscription has room right now.`, 30_000);
     return;
   }
 
@@ -269,10 +275,7 @@ async function offerMove($: EngineInterface, window: SessionRateLimit, now: numb
   const filled = box.text.trim() === '' && (await $.prompt.fill({ text: '/exit' })).isFilled;
   const how = filled ? 'Press Enter' : 'Run /exit';
 
-  $.ui.toast(
-    `${head} ${how} to carry this conversation over to ${name} (5h ${pct(usage.fiveHourPct)}%, 7d ${pct(usage.weeklyPct)}%).`,
-    { timeoutMs: 30_000 },
-  );
+  notice($, `${head} ${how} to carry this conversation over to ${name} (5h ${pct(usage.fiveHourPct)}%, 7d ${pct(usage.weeklyPct)}%).`, 30_000);
 }
 
 /**
@@ -359,7 +362,7 @@ export const register: Register = (on) => {
       if (fetchedAt === undefined || warned.has(`${at}:near`)) continue;
 
       warned.add(`${at}:near`);
-      $.ui.toast(warning(current, window, others, own, now), { timeoutMs: 15_000 });
+      notice($, warning(current, window, others, own, now), 15_000);
     }
 
     await show($);
