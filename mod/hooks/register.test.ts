@@ -345,6 +345,23 @@ describe('aimux mod', () => {
     ].join('\n'));
   });
 
+  test('says a setup-token turned away is replaced, not renewed by a run', () => {
+    const others = {
+      main: { cli: 'claude', status: { fiveHourPct: 13, weeklyPct: 17 } },
+      tok: { cli: 'claude', status: { fiveHourPct: 6, weeklyPct: 40 }, setupToken: true },
+      dead: { cli: 'claude', status: null, error: 'auth', setupToken: true },
+    };
+
+    expect(table({ current: 'main', others, live: null, now: HOUR })).toBe([
+      'How much of each subscription is used',
+      '▸ main  5h 13% · 7d 17%  ← this session',
+      '  tok   5h 6% · 7d 40%',
+      '  dead  setup-token turned away — replace it: aimux profile update dead --token',
+    ].join('\n'));
+    // The session itself running on a token is proof the token works.
+    expect(cells({ current: 'dead', others, live: null, now: 0 })[0]?.isExpired).toBe(false);
+  });
+
   test("warns once when this subscription's weekly Fable limit nears its end", async ($, on) => {
     const clock = mock.clock(on);
     const limits = { ...LIMITS, profiles: { ...LIMITS.profiles, dt: { cli: 'claude', status: { fiveHourPct: 48, weeklyPct: 12, scoped: [{ name: 'Fable', pct: 92 }] } } } };

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { AimuxConfig, ProfileConfig } from '../types/index.js';
 import { expandHome } from '../core/paths.js';
-import { baseEnvFor, loadProfileEnv } from '../core/run.js';
+import { baseEnvFor, loadProfileEnv, profileSetupToken } from '../core/run.js';
 import { readProfileAutoMode, type AutoModeStatus } from '../core/autoMode.js';
 import { getSharedElements, checkAllProfiles } from '../core/symlinks.js';
 import { adapterFor } from '../core/adapters/index.js';
@@ -28,11 +28,12 @@ interface Props {
 
 type AuthStatus =
   | { kind: 'oauth'; active: boolean }
+  | { kind: 'token' }
   | { kind: 'api'; varCount: number }
   | { kind: 'none' };
 
 function isAuthenticated(status: AuthStatus): boolean {
-  return status.kind === 'api' || (status.kind === 'oauth' && status.active);
+  return status.kind === 'api' || status.kind === 'token' || (status.kind === 'oauth' && status.active);
 }
 
 function checkAuth(profile: ProfileConfig): AuthStatus {
@@ -47,6 +48,12 @@ function checkAuth(profile: ProfileConfig): AuthStatus {
     if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) {
       return { kind: 'api', varCount: Object.keys(env).length };
     }
+  }
+
+  // A `claude setup-token` login: claude takes the token ahead of anything stored.
+  // Whether it still works is the limits probe's to say, as for a stored login.
+  if (profileSetupToken(profile, profilePath)) {
+    return { kind: 'token' };
   }
 
   if (existsSync(join(profilePath, adapterFor(profile.cli).credentialsFile()))) {
@@ -83,6 +90,7 @@ function capCount(n: number): string {
 
 function authText(auth: AuthStatus): string {
   if (auth.kind === 'api') return `✓ api (${auth.varCount} vars)`;
+  if (auth.kind === 'token') return '✓ token';
   return isAuthenticated(auth) ? '✓ oauth' : '✗ no auth';
 }
 
@@ -140,9 +148,10 @@ export function StatusView({ config, limits, footer, service }: Props) {
   // A login past its own end is told apart: the CLI can't renew that one on its next
   // run, only `aimux auth login` brings it back.
   const ends = loginEnds(limits ?? []);
-  const staleAuth = limits
-    ? [...limits].filter(([name, probe]) => probe.error === 'auth' && !ends.ended.includes(name)).map(([name]) => name)
-    : [];
+  const turnedAway = limits ? [...limits].filter(([name, probe]) => probe.error === 'auth' && !ends.ended.includes(name)) : [];
+  const staleAuth = turnedAway.filter(([, probe]) => !probe.setupToken).map(([name]) => name);
+  // A setup-token has nothing to renew: one turned away was revoked or ran out.
+  const staleToken = turnedAway.filter(([, probe]) => probe.setupToken).map(([name]) => name);
 
   // A weekly limit of one model (Fable's) is named once it is used at all.
   const scoped = [...(limits ?? [])].flatMap(([profile, probe]) =>
@@ -275,6 +284,16 @@ export function StatusView({ config, limits, footer, service }: Props) {
               <Text dimColor>
                 login? — stored token expired for {staleAuth.join(', ')}. The CLI refreshes it on
                 its next run: `aimux run {staleAuth[0]}`.
+              </Text>
+            </>
+          ) : null}
+
+          {staleToken.length > 0 ? (
+            <>
+              <Text> </Text>
+              <Text color="yellow">
+                setup-token turned away for {staleToken.join(', ')} (revoked or expired) — make a new one with `claude
+                setup-token`, then: `aimux profile update {staleToken[0]} --token`.
               </Text>
             </>
           ) : null}

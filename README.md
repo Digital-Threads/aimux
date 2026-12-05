@@ -67,6 +67,38 @@ aimux run myapi
 
 See [Per-profile environment variables](#per-profile-environment-variables) for the declarative alternative (`.env` file / `env:` block) used by power users and CI.
 
+### You log in with `claude setup-token` (long-lived token)
+
+`claude setup-token` prints a token (`sk-ant-oat…`) that claude takes from
+`CLAUDE_CODE_OAUTH_TOKEN`, with no browser login. Give each account its own profile:
+
+```bash
+claude setup-token                 # once per account; copy the token it prints
+aimux profile add acc1 --token     # paste it: input is hidden, saved to the profile .env (chmod 600)
+aimux profile add acc2 --token
+aimux run acc1                     # one-off session on acc1
+aimux use acc2                     # or switch this shell: plain `claude` now runs on acc2
+aimux profile update acc1 --token  # replace a token that expired or was revoked
+```
+
+The token can also come from a pipe (`pbpaste | aimux profile add acc1 --token`) or a
+file (`aimux profile add acc1 --token < token.env`, bare or `CLAUDE_CODE_OAUTH_TOKEN=…`),
+so it never lands in your shell history. A token profile is an ordinary claude profile
+(its own dir, shared skills/settings linked in); only the login lives in its `.env`.
+
+- `aimux status` shows it as `✓ token`, with its 5h/7d usage, and it takes part in
+  `aimux run --auto` and `aimux split`. A setup-token can run models and nothing else,
+  so its usage comes from the headers of one 1-token request rather than the usage
+  endpoint the other profiles read.
+- A token that is revoked or past its year shows `login?`, with how to replace it.
+  `aimux auth login` refuses a token profile: claude takes the token ahead of any
+  browser login, which would be saved and never used.
+- Switching with `aimux use` drops the previous profile's token before it sets the new
+  one. A `CLAUDE_CODE_OAUTH_TOKEN` from your own `.zshrc`/`.bashrc` never reaches another
+  profile: `aimux run` leaves it out, and `aimux use` unsets it in the shell and says so.
+  Only the source profile runs on it, with a warning. A new shell gets it back from the
+  rc file, so better keep it out of there.
+
 ### Fresh machine (nothing installed)
 
 ```bash
@@ -255,6 +287,7 @@ claude mcp add aimux -- aimux mcp
 | `aimux agents` | Multi-profile agent view — see and manage claude background sessions across **all** profiles in one TUI |
 | `aimux profile add <name>` | Create new profile with symlinks |
 | `aimux profile add <name> --api` | Create a 3rd-party API profile (interactive endpoint + token prompt) |
+| `aimux profile add <name> --token` | Create a Claude profile that logs in with a `claude setup-token` token (hidden prompt or pipe) |
 | `aimux profile add <name> --cli codex` | Create a profile for another AI CLI (e.g. Codex) |
 | `aimux handoff <sessionId> --to <profile>` | Continue a session under another profile/CLI via summary handoff |
 | `aimux profile update <name>` | Update model/cli settings |
@@ -263,6 +296,7 @@ claude mcp add aimux -- aimux mcp
 | `aimux profile update <name> --unset-fallback-model` | Remove the fallback model |
 | `aimux profile update <name> -e KEY=VALUE` | Set an env var in the profile `.env` file |
 | `aimux profile update <name> --unset-env KEY` | Remove an env var from the profile `.env` file |
+| `aimux profile update <name> --token` | Set or replace the profile's setup-token |
 | `aimux profile list` | List all profiles (same table as `aimux status`; `--no-limits` skips the probe) |
 | `aimux profile remove <name>` | Remove profile and clean up |
 | `aimux profile clone <src> <name>` | Clone profile with private files |

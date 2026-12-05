@@ -1,6 +1,7 @@
 import { writeFileSync, readFileSync, existsSync, statSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseDotenv } from './run.js';
+import { parseDotenv, SETUP_TOKEN_ENV } from './run.js';
+import type { ProfileConfig } from '../types/index.js';
 
 /**
  * Default Claude model IDs offered when configuring a 3rd-party API profile.
@@ -269,6 +270,133 @@ export async function collectProviderCredentials(preset: ProviderPreset): Promis
   } finally {
     reader.close();
   }
+}
+
+export { SETUP_TOKEN_ENV };
+
+const SETUP_TOKEN_PREFIX = 'sk-ant-oat';
+// Real tokens run past 100 characters; anything this short after the prefix was cut.
+const SETUP_TOKEN_MIN_BODY = 20;
+
+/**
+ * Check a `claude setup-token` value and return it trimmed. Catches the usual
+ * slips before they land in a `.env`: an empty paste, an API key in its place, a
+ * token cut short or broken by a line break. No message repeats the token.
+ */
+export function validateSetupToken(raw: string): string {
+  const token = raw.trim();
+  if (!token) throw new Error('No token entered. Run `claude setup-token` and paste what it prints.');
+  if (token.startsWith('sk-ant-api')) {
+    throw new Error('That is an API key, not a setup-token. For an API key use: aimux profile update <name> -e ANTHROPIC_API_KEY=…');
+  }
+  if (!token.startsWith(SETUP_TOKEN_PREFIX)) {
+    throw new Error(`Not a setup-token: it should start with ${SETUP_TOKEN_PREFIX}. Run \`claude setup-token\` and paste what it prints.`);
+  }
+  if (/\s/.test(token)) throw new Error('The token has a space or line break in it. Paste it again as one line.');
+  if (!/^[A-Za-z0-9_-]+$/.test(token)) throw new Error('The token has characters a setup-token never has. Paste it again, just the token.');
+  if (token.length < SETUP_TOKEN_PREFIX.length + SETUP_TOKEN_MIN_BODY) throw new Error('The token looks cut short. Paste it again in full.');
+  return token;
+}
+
+/**
+ * The token in what was pasted or piped: the bare token, the token in quotes, or a
+ * dotenv file holding `CLAUDE_CODE_OAUTH_TOKEN=…` (so `--token < token.env` works).
+ * Bracketed-paste markers a terminal may wrap a paste in are dropped.
+ */
+export function extractSetupToken(input: string): string {
+  const text = input.replace(/\x1b?\[20[01]~/g, '');
+  const fromDotenv = parseDotenv(text)[SETUP_TOKEN_ENV];
+  if (fromDotenv !== undefined) return validateSetupToken(fromDotenv);
+
+  const bare = text.trim();
+  const unquoted = /^(["'])(.*)\1$/s.exec(bare)?.[2] ?? bare;
+  return validateSetupToken(unquoted);
+}
+
+/** All of a piped stdin, to its end. */
+function readAllStdin(stdin: NodeJS.ReadStream = process.stdin): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    stdin.setEncoding('utf8');
+    stdin.on('data', (chunk: string) => { data += chunk; });
+    stdin.once('end', () => resolve(data));
+    stdin.once('error', reject);
+    stdin.resume();
+  });
+}
+
+/**
+ * Ask for a `claude setup-token` value with no echo, or take it from a pipe
+ * (`pbpaste | aimux profile add x --token`, `--token < token.env`), and return the
+ * `.env` entry for it.
+ */
+export async function collectSetupToken(): Promise<Record<string, string>> {
+  if (!process.stdin.isTTY) {
+    return { [SETUP_TOKEN_ENV]: extractSetupToken(await readAllStdin()) };
+  }
+
+  const reader = new StdinLineReader();
+  try {
+    console.log('Paste the token `claude setup-token` printed (input is hidden):');
+    return { [SETUP_TOKEN_ENV]: extractSetupToken(await reader.question('  Token: ', true)) };
+  } finally {
+    reader.close();
+  }
+}
+
+/** Why `profile add --token` can't go with the other options given, or null. */
+export function setupTokenAddError(options: { api?: boolean; provider?: string; cli?: string }): string | null {
+  if (options.api || options.provider) return '--token is a Claude subscription login; it does not go with --api or --provider';
+  if ((options.cli ?? 'claude') !== 'claude') return `--token works only with the claude CLI, not --cli ${options.cli}`;
+  return null;
+}
+
+/** Why `profile update --token` can't be applied to this profile with these options, or null. */
+export function setupTokenUpdateError(
+  name: string,
+  profile: { cli?: string; is_source?: boolean },
+  options: { cli?: string; unsetEnv?: string[] },
+): string | null {
+  if (profile.is_source) return `'${name}' is your own ~/.claude login; put a setup-token on a profile of its own: aimux profile add <name> --token`;
+  const cli = options.cli ?? profile.cli ?? 'claude';
+  if (cli !== 'claude') return `--token works only with the claude CLI, not ${cli}`;
+  if (options.unsetEnv?.includes(SETUP_TOKEN_ENV)) return `--token and --unset-env ${SETUP_TOKEN_ENV} contradict each other`;
+  return null;
+}
+
+/**
+ * A warning when the shell carries a setup-token aimux did not put there (one from
+ * the user's rc file) and the profile has none of its own: claude takes that token
+ * ahead of the profile's login, so the session runs on whatever account it belongs to.
+ */
+export function inheritedSetupTokenWarning(
+  profileName: string,
+  profileEnv: Record<string, string>,
+  cli: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if (!strayShellToken(profileEnv, cli, env)) return null;
+  return `${SETUP_TOKEN_ENV} is set in this shell, so claude logs in with it instead of '${profileName}'s own login. Unset it (and drop it from your shell rc file), or give the profile its own token: aimux profile update ${profileName} --token`;
+}
+
+/** The shell holds a setup-token aimux did not set, for a claude profile with none of its own. */
+function strayShellToken(profileEnv: Record<string, string>, cli: string | undefined, env: NodeJS.ProcessEnv): boolean {
+  if ((cli ?? 'claude') !== 'claude') return false;
+  if (!env[SETUP_TOKEN_ENV] || profileEnv[SETUP_TOKEN_ENV] !== undefined) return false;
+  return !(env.AIMUX_MANAGED ?? '').split(/\s+/).includes(SETUP_TOKEN_ENV);
+}
+
+/**
+ * Whether `aimux use` should unset a setup-token the shell got from outside aimux:
+ * left there, a plain `claude` after the switch runs on that token's account, not the
+ * profile's. The source profile keeps it, as `aimux run` does (see baseEnvFor).
+ */
+export function shellTokenToDrop(
+  profile: ProfileConfig,
+  profileEnv: Record<string, string>,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return !profile.is_source && strayShellToken(profileEnv, profile.cli, env);
 }
 
 /**

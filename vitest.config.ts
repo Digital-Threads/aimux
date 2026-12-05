@@ -7,6 +7,8 @@ export default defineConfig({
       '**/node_modules/**',
       '**/dist/**',
       '**/.claude/**',
+      // End-to-end suites start the whole CLI and take most of a minute: npm run test:e2e.
+      '**/*.e2e.test.ts',
     ],
   },
 });

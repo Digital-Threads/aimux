@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { baseEnvFor, buildRunParams, runProfileHeadless, looksLikeSubcommand, parseDotenv, loadProfileEnv } from './run.js';
+import { baseEnvFor, buildRunParams, runProfileHeadless, looksLikeSubcommand, parseDotenv, loadProfileEnv, profileSetupToken } from './run.js';
 import type { AimuxConfig, ProfileConfig } from '../types/index.js';
 
 function makeConfig(ownExtras?: Partial<ProfileConfig>): AimuxConfig {
@@ -199,6 +199,36 @@ describe('loadProfileEnv', () => {
   });
 });
 
+describe('profileSetupToken', () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'aimux-setup-token-')); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+  it('reads the token from the profile .env', () => {
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x\n');
+    expect(profileSetupToken({ cli: 'claude', path: dir }, dir)).toBe('sk-ant-oat01-x');
+  });
+
+  it('lets the config env: block win, as it does when claude starts', () => {
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-dotenv\n');
+    expect(profileSetupToken({ cli: 'claude', path: dir, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-yaml' } }, dir)).toBe('sk-ant-oat01-yaml');
+  });
+
+  it('treats an unset cli as claude', () => {
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x\n');
+    expect(profileSetupToken({ path: dir } as ProfileConfig, dir)).toBe('sk-ant-oat01-x');
+  });
+
+  it('is null with no token, an empty one, for the source profile, or for another CLI', () => {
+    expect(profileSetupToken({ cli: 'claude', path: dir }, dir)).toBeNull();
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=\n');
+    expect(profileSetupToken({ cli: 'claude', path: dir }, dir)).toBeNull();
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x\n');
+    expect(profileSetupToken({ cli: 'claude', path: dir, is_source: true }, dir)).toBeNull();
+    expect(profileSetupToken({ cli: 'codex', path: dir }, dir)).toBeNull();
+  });
+});
+
 describe('looksLikeSubcommand', () => {
   it('detects simple subcommand', () => {
     expect(looksLikeSubcommand('agents')).toBe(true);
@@ -321,6 +351,33 @@ describe('baseEnvFor', () => {
     const base = baseEnvFor(dt, dtDir, { ANTHROPIC_API_KEY: 'mine', HOME: '/home/u' });
     expect(base.ANTHROPIC_API_KEY).toBe('mine');
     expect(base.HOME).toBe('/home/u');
+  });
+
+  it('drops a setup-token the shell carries on its own, which would beat the profile\'s login', () => {
+    // Not listed in AIMUX_MANAGED: it came from an rc file, not from `aimux use`.
+    const base = baseEnvFor(dt, dtDir, { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-shell', HOME: '/home/u' });
+    expect(base).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(base.HOME).toBe('/home/u');
+  });
+
+  it('leaves a shell setup-token to the source profile and to CLIs that never read it', () => {
+    const shell = { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-shell' };
+    expect(baseEnvFor(main, '/home/u/.claude', shell).CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-shell');
+    const codex: ProfileConfig = { cli: 'codex', path: '/home/u/.aimux/profiles/cx' };
+    expect(baseEnvFor(codex, codex.path, shell).CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-shell');
+  });
+
+  it('a profile with a token of its own still launches on it, over the shell one', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aimux-basetok-'));
+    try {
+      writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-own\n');
+      const config: AimuxConfig = { version: 1, shared_source: '/home/u/.claude', private: [], profiles: { t: { cli: 'claude', path: dir } } };
+      const params = buildRunParams(config, 't');
+      const env = { ...baseEnvFor(config.profiles.t, dir, { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-shell' }), ...params.env };
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-own');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('keeps a config dir that already is this profile\'s own — a source relocated with CLAUDE_CONFIG_DIR', () => {

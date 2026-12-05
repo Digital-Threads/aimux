@@ -11,10 +11,10 @@ import {
   loadConfig, saveConfig, addProfile, removeProfile, profileNotFound, expandHome, getAimuxDir, getProfilesDir, standInHome,
   ensureProfileDir, initAutoDetect, initFromSource, detectClaudeDirs, detectCodex, detectGemini,
   syncProfile, syncAllProfiles, checkAllProfiles,
-  launchProfile, getLastProfile, resolveProfileForDir, recordHistory, getProfile, loadActiveProfile,
+  launchProfile, getLastProfile, resolveProfileForDir, recordHistory, getProfile, loadActiveProfile, profileSetupToken,
   looksLikeSubcommand, adapterFor,
   summarizeUsage, usageReport, parseSinceDuration, totalTokens,
-  loadProfileEnv, collectApiCredentials, collectProviderCredentials, PROVIDER_PRESETS, writeProfileDotEnv, mergeProfileDotEnv, checkDotenvPermissions, seedClaudeOnboarding, confirm,
+  loadProfileEnv, collectApiCredentials, collectProviderCredentials, collectSetupToken, SETUP_TOKEN_ENV, setupTokenAddError, setupTokenUpdateError, inheritedSetupTokenWarning, shellTokenToDrop, PROVIDER_PRESETS, writeProfileDotEnv, mergeProfileDotEnv, checkDotenvPermissions, seedClaudeOnboarding, confirm,
   parseShell, buildSwitchEnv, renderShellExports, renderShellInit,
   fetchRateLimits, rateLimitProfiles, pickFreestProfile, limitsSnapshot, claudeVersion, versionAtLeast, RENEW_MIN_CLAUDE, fetchServiceStatus,
   planContinuation, runWithContinuation, fmtPct, openSplit, posixQuote, baseEnvFor,
@@ -507,6 +507,10 @@ program
         if (permWarning) {
           console.error(`\x1b[33m⚠ ${permWarning}\x1b[0m`);
         }
+        // Other profiles never see a token from the shell (baseEnvFor leaves it out);
+        // the source profile does, and runs on it.
+        const tokenWarning = p.is_source ? inheritedSetupTokenWarning(name, loadProfileEnv(p, pPath), p.cli) : null;
+        if (tokenWarning) console.error(`\x1b[33m⚠ ${tokenWarning}\x1b[0m`);
       };
 
       // A session whose subscription ran out can carry on under another one: the
@@ -670,14 +674,28 @@ program
       }
       const permWarning = checkDotenvPermissions(expandHome(profile_.path));
       if (permWarning) console.error(`\x1b[33m⚠ ${permWarning}\x1b[0m`);
+      // A setup-token the shell got from outside aimux is unset for any profile but the
+      // source one, the way `aimux run` leaves it out; the source keeps it, with a warning.
+      const dropToken = shellTokenToDrop(profile_, env);
+      const tokenWarning = dropToken ? null : inheritedSetupTokenWarning(profileName, env, profile_.cli);
+      if (tokenWarning) console.error(`\x1b[33m⚠ ${tokenWarning}\x1b[0m`);
 
       recordHistory(process.cwd(), profileName);
 
       if (options.export) {
         // stdout: ONLY shell code (it gets eval'd). Confirmation goes to stderr.
         process.stdout.write(
-          renderShellExports({ env, profileName, previousManaged: process.env.AIMUX_MANAGED, shell }) + '\n'
+          renderShellExports({
+            env,
+            profileName,
+            previousManaged: process.env.AIMUX_MANAGED,
+            drop: dropToken ? [SETUP_TOKEN_ENV] : [],
+            shell,
+          }) + '\n'
         );
+        if (dropToken) {
+          console.error(`Unset ${SETUP_TOKEN_ENV} in this shell: it did not come from aimux, and claude would have logged in with it instead of '${profileName}'s own login. New shells get it back while your rc file sets it.`);
+        }
         const bits: string[] = [];
         if (env.ANTHROPIC_BASE_URL) {
           try { bits.push(`endpoint ${new URL(env.ANTHROPIC_BASE_URL).host}`); }
@@ -938,9 +956,10 @@ program
       .option('--fallback-model <model>', 'Fallback model when the primary is overloaded/unavailable')
       .option('--api', 'Configure a 3rd-party API endpoint instead of a Claude subscription')
       .option('--provider <name>', 'Anthropic-compatible provider preset (deepseek, kimi, glm, qwen, minimax, mimo)')
+      .option('--token', 'Log in with a `claude setup-token` token (asked for hidden, or read from a pipe)')
       .option('--cli <cli>', 'CLI for this profile (claude, codex, …)', 'claude')
       .description('Add a new profile')
-      .action(async (name: string, options: { auth: boolean; model?: string; fallbackModel?: string; api?: boolean; provider?: string; cli?: string }) => {
+      .action(async (name: string, options: { auth: boolean; model?: string; fallbackModel?: string; api?: boolean; provider?: string; token?: boolean; cli?: string }) => {
         try {
           const config = requireConfig();
 
@@ -950,10 +969,18 @@ program
             throw new Error(`Profile '${name}' already exists`);
           }
 
+          if (options.token) {
+            const conflict = setupTokenAddError(options);
+            if (conflict) throw new Error(conflict);
+          }
+
           // Collect credentials BEFORE mutating config/disk so a Ctrl+C
           // mid-prompt leaves no half-created profile behind.
           let apiVars: Record<string, string> | undefined;
-          if (options.provider) {
+          let tokenVars: Record<string, string> | undefined;
+          if (options.token) {
+            tokenVars = await collectSetupToken();
+          } else if (options.provider) {
             // Provider presets are Anthropic-compatible endpoints — they run on the claude
             // CLI. A non-claude --cli would ignore the ANTHROPIC_* env entirely.
             if ((options.cli ?? 'claude') !== 'claude') {
@@ -992,7 +1019,11 @@ program
             console.log('  Seeded .claude.json (skips Claude Code onboarding)');
           }
 
-          if (apiVars) {
+          if (tokenVars) {
+            writeProfileDotEnv(profilePath, tokenVars);
+            console.log(`  Token saved to ${join(profilePath, '.env')} as ${SETUP_TOKEN_ENV} (chmod 600)`);
+            console.log(`  Run: aimux run ${name}   or switch a shell to it: aimux use ${name}`);
+          } else if (apiVars) {
             writeProfileDotEnv(profilePath, apiVars);
             console.log(`  Credentials saved to ${join(profilePath, '.env')} (chmod 600)`);
             console.log(`  Run: aimux run ${name}`);
@@ -1028,12 +1059,22 @@ program
       .option('--cli <cli>', 'Set CLI command')
       .option('-e, --env <KEY=VALUE>', 'Set an env var in the profile .env file (repeatable)', collectRepeatable, [])
       .option('--unset-env <KEY>', 'Remove an env var from the profile .env file (repeatable)', collectRepeatable, [])
+      .option('--token', 'Set or replace the profile\'s `claude setup-token` token (asked for hidden, or read from a pipe)')
       .description('Update profile settings')
-      .action((name: string, options: { model?: string; unsetModel?: boolean; fallbackModel?: string; unsetFallbackModel?: boolean; cli?: string; env: string[]; unsetEnv: string[] }) => {
+      .action(async (name: string, options: { model?: string; unsetModel?: boolean; fallbackModel?: string; unsetFallbackModel?: boolean; cli?: string; env: string[]; unsetEnv: string[]; token?: boolean }) => {
         try {
           const config = requireConfig();
           const resolved = resolveProfile(config, name);
           const profile = config.profiles[resolved];
+
+          // Asked for before anything is saved, so a bad paste or Ctrl+C changes nothing.
+          if (options.token) {
+            const conflict = setupTokenUpdateError(resolved, profile, options);
+            if (conflict) throw new Error(conflict);
+            const token = (await collectSetupToken())[SETUP_TOKEN_ENV];
+            options.env = [...options.env, `${SETUP_TOKEN_ENV}=${token}`];
+          }
+
           if (options.model) profile.model = options.model;
           if (options.fallbackModel) profile.fallback_model = options.fallbackModel;
           if (options.unsetModel) delete profile.model;
@@ -1255,6 +1296,11 @@ program
           const adapter = adapterFor(p.cli);
           const profilePath = expandHome(p.path);
           const env: Record<string, string> = loadProfileEnv(p, profilePath);
+          // claude takes the token ahead of any stored login, so a browser login here
+          // would be saved and never used.
+          if (profileSetupToken(p, profilePath)) {
+            throw new Error(`'${resolved}' logs in with a setup-token. To replace it: aimux profile update ${resolved} --token. For a browser login instead, drop it first: aimux profile update ${resolved} --unset-env ${SETUP_TOKEN_ENV}`);
+          }
           Object.assign(env, adapter.configDirEnv(profilePath, p.is_source === true));
           const permWarning = checkDotenvPermissions(profilePath);
           if (permWarning) {
@@ -1305,6 +1351,8 @@ program
               ? [credFile, '.claude.json', 'policy-limits.json', 'mcp-needs-auth-cache.json', 'remote-settings.json']
               : [credFile];
             console.log(`${name} [${profile.cli}]${tag}:`);
+            // claude takes this ahead of any credentials file below.
+            if (profileSetupToken(profile, pPath)) console.log(`  ✓ .env ${SETUP_TOKEN_ENV} (setup-token, used ahead of any file below)`);
             for (const file of authFiles) {
               const exists = existsSync(join(pPath, file));
               console.log(`  ${exists ? '✓' : '✗'} ${file}`);

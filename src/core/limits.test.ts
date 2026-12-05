@@ -133,6 +133,30 @@ describe('classifyProfile', () => {
     writeFileSync(join(dir, '.env'), 'ANTHROPIC_BASE_URL=https://api.example.com\n');
     expect(classifyProfile({ cli: 'claude', path: dir }, dir, always)).toBe('api');
   });
+
+  it('grades a setup-token profile as a subscription, with no file or Keychain entry', () => {
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x\n');
+    expect(classifyProfile({ cli: 'claude', path: dir }, dir, never)).toBe('oauth');
+  });
+
+  it('grades a setup-token from the config env: block the same', () => {
+    expect(classifyProfile({ cli: 'claude', path: dir, env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x' } }, dir, never)).toBe('oauth');
+  });
+
+  it('keeps an endpoint profile api even with a setup-token beside it: the base URL decides where it goes', () => {
+    writeFileSync(join(dir, '.env'), 'ANTHROPIC_BASE_URL=https://api.example.com\nCLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x\n');
+    expect(classifyProfile({ cli: 'claude', path: dir }, dir, never)).toBe('api');
+  });
+
+  it('ignores an empty setup-token', () => {
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=\n');
+    expect(classifyProfile({ cli: 'claude', path: dir }, dir, never)).toBe('none');
+  });
+
+  it('ignores a setup-token in a codex profile, which never reads it', () => {
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x\n');
+    expect(classifyProfile({ cli: 'codex', path: dir }, dir, never)).toBe('none');
+  });
 });
 
 describe('pctColor', () => {
@@ -407,6 +431,24 @@ describe('limitsSnapshot', () => {
     await limitsSnapshot(cfg, 240_000, T, probe);
 
     utimesSync(join(root, 'dt', '.credentials.json'), new Date(T + 5_000), new Date(T + 5_000));
+    await limitsSnapshot(cfg, 240_000, T + 10_000, probe);
+    expect(probed).toHaveLength(4);
+  });
+
+  it('probes again once a setup-token was replaced since the reading', async () => {
+    // The token lives in the .env: a new one there must not keep showing the old verdict.
+    const { probed, probe } = counting();
+    const cfg = config();
+    rmSync(join(root, 'dt', '.credentials.json'));
+    writeFileSync(join(root, 'dt', '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-old\n');
+    utimesSync(join(root, 'dt', '.env'), new Date(T - 60_000), new Date(T - 60_000));
+
+    await limitsSnapshot(cfg, 240_000, T, probe);
+    await limitsSnapshot(cfg, 240_000, T + 1_000, probe);
+    expect(probed).toEqual(['dt', 'cx']);
+
+    writeFileSync(join(root, 'dt', '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-new\n');
+    utimesSync(join(root, 'dt', '.env'), new Date(T + 5_000), new Date(T + 5_000));
     await limitsSnapshot(cfg, 240_000, T + 10_000, probe);
     expect(probed).toHaveLength(4);
   });
@@ -765,5 +807,82 @@ describe('Anthropic service status', () => {
 
     vi.stubGlobal('fetch', async () => new Response('nope', { status: 503 }));
     expect(await fetchServiceStatus()).toBeNull();
+  });
+});
+
+describe('fetchRateLimits — a setup-token profile', () => {
+  // `claude setup-token` gives a token that runs models and nothing else: the usage
+  // endpoint wants the user:profile scope it lacks (403 on /api/oauth/profile, 429 on
+  // /api/oauth/usage, seen live), so only the old probe's headers carry its windows.
+  let dir: string;
+  const TOKEN = 'sk-ant-oat01-live';
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'aimux-token-probe-'));
+    writeFileSync(join(dir, '.env'), `CLAUDE_CODE_OAUTH_TOKEN=${TOKEN}\n`);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const windows = { 'anthropic-ratelimit-unified-5h-utilization': '0.06', 'anthropic-ratelimit-unified-7d-utilization': '0.40' };
+  const profile = { cli: 'claude' as const, path: '' };
+
+  const serve = (messages: (nth: number) => Response) => {
+    const asked: { url: string; token: string }[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const token = (init.headers as Record<string, string>).authorization.replace('Bearer ', '');
+      asked.push({ url, token });
+      if (url.endsWith('/api/oauth/usage')) return new Response('{"type":"error"}', { status: 429 });
+      return messages(asked.filter((a) => a.url.endsWith('/v1/messages')).length - 1);
+    });
+    return asked;
+  };
+
+  it('reads the windows from the probe headers, with the token, never asking the usage endpoint', async () => {
+    const asked = serve(() => new Response('{}', { status: 200, headers: windows }));
+
+    const probe = await fetchRateLimits(profile, dir);
+    expect(probe).toEqual({ status: expect.objectContaining({ fiveHourPct: 6, weeklyPct: 40 }), setupToken: true });
+    expect(asked).toEqual([{ url: 'https://api.anthropic.com/v1/messages', token: TOKEN }]);
+  });
+
+  it('uses the token over a stored login in the same dir, as claude does', async () => {
+    writeFileSync(join(dir, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'stored', refreshTokenExpiresAt: 1 } }));
+    const asked = serve(() => new Response('{}', { status: 200, headers: windows }));
+
+    const probe = await fetchRateLimits(profile, dir);
+    expect(asked.map((a) => a.token)).toEqual([TOKEN]);
+    // The stored login's end says nothing about the token.
+    expect(probe).not.toHaveProperty('loginEndsAt');
+  });
+
+  it('reports a token turned away as a login problem, with nothing to renew', async () => {
+    serve(() => new Response('unauthorized', { status: 401 }));
+    const renew = vi.fn(async () => {});
+
+    expect(await fetchRateLimits(profile, dir, { renew })).toEqual({ status: null, error: 'auth', setupToken: true });
+    expect(renew).not.toHaveBeenCalled();
+  });
+
+  it('asks once more when the API was busy', async () => {
+    const asked = serve((nth) => (nth === 0 ? new Response('overloaded', { status: 529 }) : new Response('{}', { status: 200, headers: windows })));
+
+    expect((await fetchRateLimits(profile, dir)).status?.weeklyPct).toBe(40);
+    expect(asked.every((a) => a.url.endsWith('/v1/messages'))).toBe(true);
+    expect(asked).toHaveLength(2);
+  });
+
+  it('leaves the source profile to its own login, whatever its .env holds', async () => {
+    writeFileSync(join(dir, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'mine' } }));
+    const asked = serve(() => new Response('{}', { status: 200, headers: windows }));
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      asked.push({ url, token: (init.headers as Record<string, string>).authorization.replace('Bearer ', '') });
+      return new Response(JSON.stringify({ five_hour: { utilization: 1 }, seven_day: { utilization: 2 } }), { status: 200 });
+    });
+
+    const probe = await fetchRateLimits({ ...profile, is_source: true }, dir);
+    expect(asked.map((a) => a.token)).toEqual(['mine']);
+    expect(probe).not.toHaveProperty('setupToken');
   });
 });

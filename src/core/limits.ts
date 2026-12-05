@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AimuxConfig, ProfileConfig } from '../types/index.js';
-import { baseEnvFor, loadProfileEnv } from './run.js';
+import { baseEnvFor, loadProfileEnv, profileSetupToken } from './run.js';
 import { expandHome, getAimuxDir } from './paths.js';
 import { adapterFor } from './adapters/index.js';
 import { recordLimits } from './limitsHistory.js';
@@ -35,6 +35,9 @@ export interface RateLimitProbe {
   error?: 'auth' | 'unavailable';
   /** When the claude.ai login itself ends (epoch ms): renewing can't move it past this. */
   loginEndsAt?: number;
+  /** The profile logs in with a `claude setup-token` token: one turned away is replaced
+   *  with `aimux profile update <name> --token`, not renewed by a run. */
+  setupToken?: true;
 }
 
 export type ProfileKind = 'oauth' | 'api' | 'none';
@@ -141,6 +144,8 @@ export function classifyProfile(
     const env = loadProfileEnv(profile, profilePath);
     if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) return 'api';
   }
+  // A `claude setup-token` login is a subscription too, held in the .env, not a file.
+  if (profileSetupToken(profile, profilePath)) return 'oauth';
   if (existsSync(join(profilePath, adapterFor(profile.cli).credentialsFile()))) return 'oauth';
   // On macOS there is no credentials file to find — claude keeps the token in the
   // login Keychain. Without this branch a logged-in non-source profile grades
@@ -381,8 +386,9 @@ async function fetchClaudeLimits(
   profilePath: string,
   isSource: boolean,
   signal: AbortSignal,
+  setupToken: string | null = null,
 ): Promise<RateLimitProbe> {
-  const token = readOAuthToken(profilePath, isSource);
+  const token = setupToken ?? readOAuthToken(profilePath, isSource);
   if (!token) return { status: null, error: 'auth' };
 
   const auth = {
@@ -391,17 +397,22 @@ async function fetchClaudeLimits(
     'anthropic-beta': 'oauth-2025-04-20',
   };
 
-  const usage = await fetch('https://api.anthropic.com/api/oauth/usage', {
-    signal,
-    headers: { ...auth, 'user-agent': 'aimux' },
-  });
-  if (usage.ok) {
-    const status = parseOAuthUsage(await usage.json().catch(() => null));
-    if (status) return { status };
-  } else {
-    // Unread, the body would hold its connection until garbage collection.
-    await usage.body?.cancel().catch(() => {});
-    if (usage.status === 401) return { status: null, error: 'auth' };
+  // A setup-token can run models and nothing else: the usage endpoint wants the
+  // `user:profile` scope it lacks and turns it away with a 429 every time. Straight to
+  // the request whose headers carry the windows.
+  if (!setupToken) {
+    const usage = await fetch('https://api.anthropic.com/api/oauth/usage', {
+      signal,
+      headers: { ...auth, 'user-agent': 'aimux' },
+    });
+    if (usage.ok) {
+      const status = parseOAuthUsage(await usage.json().catch(() => null));
+      if (status) return { status };
+    } else {
+      // Unread, the body would hold its connection until garbage collection.
+      await usage.body?.cancel().catch(() => {});
+      if (usage.status === 401) return { status: null, error: 'auth' };
+    }
   }
 
   const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -551,6 +562,7 @@ export async function fetchRateLimits(
   if (classifyProfile(profile, profilePath) !== 'oauth' || !LIMIT_CAPABLE_CLIS.has(cli)) {
     return { status: null };
   }
+  const setupToken = profileSetupToken(profile, profilePath);
 
   const attempt = async (): Promise<RateLimitProbe> => {
     const controller = new AbortController();
@@ -558,7 +570,7 @@ export async function fetchRateLimits(
     try {
       return cli === 'codex'
         ? await fetchCodexLimits(profilePath, controller.signal)
-        : await fetchClaudeLimits(profilePath, profile.is_source === true, controller.signal);
+        : await fetchClaudeLimits(profilePath, profile.is_source === true, controller.signal, setupToken);
     } catch {
       return { status: null, error: 'unavailable' };
     } finally {
@@ -571,11 +583,16 @@ export async function fetchRateLimits(
   // neither is a request that already waited out its whole timeout.
   const isSource = profile.is_source === true;
   // Read before the probe, not after: a token claude renews meanwhile must not look unchanged.
-  const login = cli === 'claude' ? readOAuthLogin(profilePath, isSource) : null;
+  // A setup-token has no stored login to renew or to end: claude runs on the token alone.
+  const login = cli === 'claude' && !setupToken ? readOAuthLogin(profilePath, isSource) : null;
   const used = login?.accessToken ?? null;
   // The login's own end (claude 2.1.318 on), which no renewal moves.
   const endsAt = login?.refreshTokenExpiresAt;
-  const withEnd = (probe: RateLimitProbe): RateLimitProbe => (endsAt === undefined ? probe : { ...probe, loginEndsAt: endsAt });
+  const withEnd = (probe: RateLimitProbe): RateLimitProbe => ({
+    ...probe,
+    ...(endsAt !== undefined && { loginEndsAt: endsAt }),
+    ...(setupToken && { setupToken: true as const }),
+  });
   const startedAt = Date.now();
   const first = await attempt();
 
@@ -651,8 +668,10 @@ export async function limitsSnapshot(
       const sameProfiles = Object.keys(cached.profiles).sort().join() === [...names].sort().join();
       const loggedInSince = names.some((name) => {
         const p = config.profiles[name];
-        const credentials = join(expandHome(p.path), adapterFor(p.cli).credentialsFile());
-        return (statSync(credentials, { throwIfNoEntry: false })?.mtimeMs ?? 0) > cached.fetchedAt;
+        const dir = expandHome(p.path);
+        // A setup-token lives in the .env: a token replaced there is a new login as well.
+        return [adapterFor(p.cli).credentialsFile(), '.env']
+          .some((file) => (statSync(join(dir, file), { throwIfNoEntry: false })?.mtimeMs ?? 0) > cached.fetchedAt);
       });
       if (sameProfiles && !loggedInSince && cached.fetchedAt <= now && now - cached.fetchedAt < maxAgeMs) return cached;
     } catch {

@@ -56,6 +56,21 @@ describe('renderShellExports', () => {
     expect(out).not.toMatch(/unset.*CLAUDE_CONFIG_DIR/);
   });
 
+  it('unsets a dropped key aimux never set, once, in bash and fish', () => {
+    const out = renderShellExports({ env, profileName: 'work', previousManaged: 'OLD_VAR AIMUX_PROFILE', drop: ['CLAUDE_CODE_OAUTH_TOKEN', 'OLD_VAR'], shell: 'bash' });
+    expect(out).toMatch(/^unset OLD_VAR CLAUDE_CODE_OAUTH_TOKEN$/m);
+    // Not recorded as managed: aimux did not set it, and has nothing to restore.
+    expect(out).not.toMatch(/AIMUX_MANAGED=.*CLAUDE_CODE_OAUTH_TOKEN/);
+    const fish = renderShellExports({ env, profileName: 'work', drop: ['CLAUDE_CODE_OAUTH_TOKEN'], shell: 'fish' });
+    expect(fish).toContain('set -e CLAUDE_CODE_OAUTH_TOKEN');
+  });
+
+  it('never unsets a dropped key the profile itself exports', () => {
+    const out = renderShellExports({ env: { CLAUDE_CODE_OAUTH_TOKEN: 't' }, profileName: 'a', drop: ['CLAUDE_CODE_OAUTH_TOKEN'], shell: 'bash' });
+    expect(out).not.toContain('unset');
+    expect(out).toContain(`export CLAUDE_CODE_OAUTH_TOKEN='t'`);
+  });
+
   it('escapes single quotes in values (posix)', () => {
     const out = renderShellExports({ env: { K: "a'b" }, profileName: 'p', shell: 'bash' });
     expect(out).toContain(`export K='a'\\''b'`);
@@ -147,5 +162,51 @@ describe('buildSwitchEnv carries the profile model', () => {
   it("refuses an agy profile: switching would replace the shell's own HOME, and the next switch unset it", () => {
     const agy = config({ cli: 'agy', path: join(dir, 'p', '.gemini', 'antigravity-cli') });
     expect(() => buildSwitchEnv(agy, 'p')).toThrow(/aimux run p/);
+  });
+});
+
+describe('switching between setup-token profiles', () => {
+  // Each profile carries its own CLAUDE_CODE_OAUTH_TOKEN in its .env. A switch must
+  // swap it, and a switch to a profile without one must drop it, or a plain `claude`
+  // keeps running on the previous account.
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'aimux-use-token-')); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+  const config = (): AimuxConfig => {
+    const profiles: Record<string, ProfileConfig> = {};
+    for (const [name, token] of [['a', 'sk-ant-oat01-aaa'], ['b', 'sk-ant-oat01-bbb'], ['plain', '']]) {
+      mkdirSync(join(dir, name), { recursive: true });
+      if (token) writeFileSync(join(dir, name, '.env'), `CLAUDE_CODE_OAUTH_TOKEN=${token}\n`);
+      profiles[name] = { cli: 'claude', path: join(dir, name) };
+    }
+    return { version: 1, shared_source: join(dir, 'src'), profiles, private: [] };
+  };
+
+  /** Eval a chain of switches in one bash, each fed the AIMUX_MANAGED the shell holds
+   *  by then (what `aimux use` reads), and return the token the shell ends up with. */
+  const tokenAfter = (names: string[]): string => {
+    const cfg = config();
+    const bash = (script: string) => execFileSync('bash', ['-c', script], { encoding: 'utf-8' });
+    let script = '';
+    for (const name of names) {
+      const previousManaged = bash(`${script}printf %s "\${AIMUX_MANAGED-}"`);
+      script += renderShellExports({ env: buildSwitchEnv(cfg, name), profileName: name, previousManaged, shell: 'bash' }) + '\n';
+    }
+    return bash(`${script}printf %s "\${CLAUDE_CODE_OAUTH_TOKEN-unset}"`);
+  };
+
+  it('exports the profile token', () => {
+    expect(tokenAfter(['a'])).toBe('sk-ant-oat01-aaa');
+  });
+
+  it('replaces the token when switching to another token profile', () => {
+    expect(tokenAfter(['a', 'b'])).toBe('sk-ant-oat01-bbb');
+    expect(tokenAfter(['b', 'a'])).toBe('sk-ant-oat01-aaa');
+  });
+
+  it('drops the token when switching to a profile without one', () => {
+    expect(tokenAfter(['a', 'plain'])).toBe('unset');
+    expect(tokenAfter(['a', 'plain', 'b'])).toBe('sk-ant-oat01-bbb');
   });
 });

@@ -4,6 +4,37 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Profiles that log in with `claude setup-token`.** `aimux profile add <name> --token`
+  asks for the token with no echo (or reads it from a pipe) and saves it to the
+  profile's `.env` as `CLAUDE_CODE_OAUTH_TOKEN`, chmod 600, so `aimux run` and
+  `aimux use` start claude on that account without a browser login, and switching
+  between several such profiles swaps the token. `aimux profile update <name> --token`
+  replaces one. A pasted API key, a token cut by a line break, or `--token` with
+  `--api`, `--provider`, another CLI or the source profile is refused, and no message
+  repeats the token. The token can come from a file too:
+  `aimux profile add <name> --token < token.env`.
+  - `aimux status` counts such a profile as logged in (`✓ token`) and shows its 5h/7d
+    usage, so `aimux run --auto` and `aimux split` take it in. A setup-token can run
+    models and nothing else (the usage endpoint wants the `user:profile` scope it
+    lacks), so its windows come from the headers of one 1-token request, and nothing
+    is renewed. A token turned away says to replace it, not to run the CLI.
+  - `aimux auth login` refuses a token profile, since claude would keep using the token
+    over the browser login it saved.
+  - A `CLAUDE_CODE_OAUTH_TOKEN` the shell carries on its own (from an rc file) no longer
+    reaches any profile but the source: claude took it over the profile's stored login
+    without asking, so `aimux run work` ran on that token's account. `aimux run` leaves
+    it out, and `aimux use` unsets it in the shell and says so, so a plain `claude`
+    after the switch logs in as the profile. A profile with a token of its own still
+    runs on that one. The source profile keeps the shell's token, with a warning.
+
+### Fixed
+- The agents view (respawn, stop, `--bg`, resume) starts a profile's claude with the
+  profile's `.env`, as `aimux run` does. An API profile resumed from there started with
+  no key.
+
 ## [0.35.1] - 2026-11-06
 
 ### Fixed

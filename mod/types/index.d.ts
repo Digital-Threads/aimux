@@ -7,8 +7,9 @@ export type Usage = {
   /** Weekly limits that count one model only (Fable's), from aimux's reading. */
   scoped?: { name: string; pct: number; resetsAt?: number }[];
 };
-/** `loginEndsAt`: when the claude.ai login itself ends, which no renewal moves. */
-export type Probe = { cli: string; status: Usage | null; error?: string; loginEndsAt?: number };
+/** `loginEndsAt`: when the claude.ai login itself ends, which no renewal moves.
+ *  `setupToken`: the profile logs in with a `claude setup-token` token, replaced rather than renewed. */
+export type Probe = { cli: string; status: Usage | null; error?: string; loginEndsAt?: number; setupToken?: boolean };
 
 /** What the band above the prompt draws: this session's subscription and the rest,
  *  as of `now` (which the reset times are counted from). */

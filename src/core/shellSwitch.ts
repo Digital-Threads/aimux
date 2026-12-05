@@ -70,6 +70,8 @@ export interface RenderExportsOptions {
   profileName: string;
   /** Keys aimux set on the previous `use` (from `$AIMUX_MANAGED`), unset first. */
   previousManaged?: string;
+  /** Keys aimux did not set but has to clear for this profile (a stray setup-token). */
+  drop?: string[];
   shell: SupportedShell;
 }
 
@@ -78,14 +80,13 @@ export interface RenderExportsOptions {
  * profile: unset the previously-managed keys, export the new ones, and record
  * the active profile + managed key list so the next switch can clean up.
  */
-export function renderShellExports({ env, profileName, previousManaged, shell }: RenderExportsOptions): string {
+export function renderShellExports({ env, profileName, previousManaged, drop = [], shell }: RenderExportsOptions): string {
   const keys = Object.keys(env);
   // Invariant: every entry is a bare env-var name (no spaces) — cleanup re-parses
   // `$AIMUX_MANAGED` by splitting on whitespace, so a spaced value would strand
   // stale keys and leak the previous profile's credentials across a switch.
   const managed = [...keys, 'AIMUX_PROFILE'];
-  const stale = (previousManaged ?? '')
-    .split(/\s+/)
+  const stale = [...new Set([...(previousManaged ?? '').split(/\s+/), ...drop])]
     .filter((k) => k && !managed.includes(k));
 
   const lines: string[] = [];
