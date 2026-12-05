@@ -15,7 +15,8 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/cli.js",
     "test": "vitest run",
-    "prepublishOnly": "npm test && npm run build"
+    "test:e2e": "vitest run -c vitest.e2e.config.ts",
+    "prepublishOnly": "npm test && npm run test:e2e && npm run build"
   },
   "keywords": [
     "claude",
