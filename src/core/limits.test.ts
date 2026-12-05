@@ -873,7 +873,8 @@ describe('fetchRateLimits — a setup-token profile', () => {
     expect(asked).toHaveLength(2);
   });
 
-  it('leaves the source profile to its own login, whatever its .env holds', async () => {
+  it('leaves the source profile to its own login while its .env has no token', async () => {
+    writeFileSync(join(dir, '.env'), 'SOMETHING=else\n');
     writeFileSync(join(dir, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'mine' } }));
     const asked = serve(() => new Response('{}', { status: 200, headers: windows }));
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {

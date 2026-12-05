@@ -230,10 +230,20 @@ describe('aimux profile update --token', () => {
     expect(dotenv('alpha')).not.toContain('NEW=1');
   });
 
-  it('refuses the source profile and writes no .env into ~/.claude', () => {
+  it('gives the source profile a token of its own in ~/.claude/.env, which aimux run main uses', () => {
     const r = aimux(['profile', 'update', 'main', '--token'], { input: TOKEN_B });
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(home, '.claude', '.env'), 'utf-8')).toContain(`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN_B}`);
+
+    expect(aimux(['run', 'main']).status).toBe(0);
+    expect(seenEnv().CLAUDE_CODE_OAUTH_TOKEN).toBe(TOKEN_B);
+  });
+
+  it('refuses a token typed on the command line, and never repeats it', () => {
+    const r = aimux(['profile', 'update', 'main', '--token', TOKEN_A]);
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('own ~/.claude login');
+    expect(r.stderr).toContain('command line');
+    expect(r.stderr + r.stdout).not.toContain(TOKEN_A);
     expect(existsSync(join(home, '.claude', '.env'))).toBe(false);
   });
 

@@ -99,11 +99,12 @@ export const SETUP_TOKEN_ENV = 'CLAUDE_CODE_OAUTH_TOKEN';
 
 /**
  * The `claude setup-token` token a profile logs in with, from its `.env` or `env:`
- * block, or null. Only a non-source claude profile has one: the source profile is the
- * user's own ~/.claude, and no other CLI reads the variable.
+ * block, or null. Only claude reads the variable. The source profile's lives in
+ * ~/.claude/.env, private: `aimux run` and `aimux use` start on it, a plain `claude`
+ * keeps its own login.
  */
 export function profileSetupToken(profile: ProfileConfig, profilePath: string): string | null {
-  if (profile.is_source || (profile.cli ?? 'claude') !== 'claude') return null;
+  if ((profile.cli ?? 'claude') !== 'claude') return null;
   return loadProfileEnv(profile, profilePath)[SETUP_TOKEN_ENV] || null;
 }
 

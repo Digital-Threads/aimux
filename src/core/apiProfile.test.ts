@@ -252,8 +252,8 @@ describe('setupTokenUpdateError', () => {
     expect(setupTokenUpdateError('w', {}, { unsetEnv: [] })).toBeNull();
   });
 
-  it('refuses the source profile, which is the user\'s own ~/.claude', () => {
-    expect(setupTokenUpdateError('main', { cli: 'claude', is_source: true }, {})).toMatch(/own ~\/\.claude login/);
+  it('takes the source profile too: its token goes in ~/.claude/.env, used by aimux run and use', () => {
+    expect(setupTokenUpdateError('main', { cli: 'claude', is_source: true }, {})).toBeNull();
   });
 
   it('refuses a profile of another CLI, and a switch to one in the same call', () => {

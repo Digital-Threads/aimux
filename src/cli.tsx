@@ -144,6 +144,11 @@ function topModels(models: Map<string, number>): string {
   return entries.slice(0, 2).map(([model]) => model).join(', ');
 }
 
+// A token typed after --token stays in the shell's history and shows in the process list.
+// The message never repeats it.
+const TYPED_TOKEN_ERROR = '--token takes no value: a token typed on the command line stays in your shell history. '
+  + 'Run the command without it and paste the token when asked (or pipe it in: --token < token.env).';
+
 function printUsageTable(summaries: ProfileUsageSummary[]): void {
   const headers = ['PROFILE', 'SESS', 'REQ', 'INPUT', 'CACHE+', 'CACHE', 'OUTPUT', 'TOTAL', 'COST', 'MODELS'];
   const cells = (t: UsageTotals) => [
@@ -958,10 +963,10 @@ program
       .option('--fallback-model <model>', 'Fallback model when the primary is overloaded/unavailable')
       .option('--api', 'Configure a 3rd-party API endpoint instead of a Claude subscription')
       .option('--provider <name>', 'Anthropic-compatible provider preset (deepseek, kimi, glm, qwen, minimax, mimo)')
-      .option('--token', 'Log in with a `claude setup-token` token (asked for hidden, or read from a pipe)')
+      .option('--token [token]', 'Log in with a `claude setup-token` token (asked for hidden, or read from a pipe)')
       .option('--cli <cli>', 'CLI for this profile (claude, codex, …)', 'claude')
       .description('Add a new profile')
-      .action(async (name: string, options: { auth: boolean; model?: string; fallbackModel?: string; api?: boolean; provider?: string; token?: boolean; cli?: string }) => {
+      .action(async (name: string, options: { auth: boolean; model?: string; fallbackModel?: string; api?: boolean; provider?: string; token?: boolean | string; cli?: string }) => {
         try {
           const config = requireConfig();
 
@@ -971,6 +976,7 @@ program
             throw new Error(`Profile '${name}' already exists`);
           }
 
+          if (typeof options.token === 'string') throw new Error(TYPED_TOKEN_ERROR);
           if (options.token) {
             const conflict = setupTokenAddError(options);
             if (conflict) throw new Error(conflict);
@@ -1061,15 +1067,16 @@ program
       .option('--cli <cli>', 'Set CLI command')
       .option('-e, --env <KEY=VALUE>', 'Set an env var in the profile .env file (repeatable)', collectRepeatable, [])
       .option('--unset-env <KEY>', 'Remove an env var from the profile .env file (repeatable)', collectRepeatable, [])
-      .option('--token', 'Set or replace the profile\'s `claude setup-token` token (asked for hidden, or read from a pipe)')
+      .option('--token [token]', 'Set or replace the profile\'s `claude setup-token` token (asked for hidden, or read from a pipe)')
       .description('Update profile settings')
-      .action(async (name: string, options: { model?: string; unsetModel?: boolean; fallbackModel?: string; unsetFallbackModel?: boolean; cli?: string; env: string[]; unsetEnv: string[]; token?: boolean }) => {
+      .action(async (name: string, options: { model?: string; unsetModel?: boolean; fallbackModel?: string; unsetFallbackModel?: boolean; cli?: string; env: string[]; unsetEnv: string[]; token?: boolean | string }) => {
         try {
           const config = requireConfig();
           const resolved = resolveProfile(config, name);
           const profile = config.profiles[resolved];
 
           // Asked for before anything is saved, so a bad paste or Ctrl+C changes nothing.
+          if (typeof options.token === 'string') throw new Error(TYPED_TOKEN_ERROR);
           if (options.token) {
             const conflict = setupTokenUpdateError(resolved, profile, options);
             if (conflict) throw new Error(conflict);

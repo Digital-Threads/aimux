@@ -219,13 +219,17 @@ describe('profileSetupToken', () => {
     expect(profileSetupToken({ path: dir } as ProfileConfig, dir)).toBe('sk-ant-oat01-x');
   });
 
-  it('is null with no token, an empty one, for the source profile, or for another CLI', () => {
+  it('is null with no token, an empty one, or for another CLI', () => {
     expect(profileSetupToken({ cli: 'claude', path: dir }, dir)).toBeNull();
     writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=\n');
     expect(profileSetupToken({ cli: 'claude', path: dir }, dir)).toBeNull();
     writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x\n');
-    expect(profileSetupToken({ cli: 'claude', path: dir, is_source: true }, dir)).toBeNull();
     expect(profileSetupToken({ cli: 'codex', path: dir }, dir)).toBeNull();
+  });
+
+  it("reads the source profile's own token too", () => {
+    writeFileSync(join(dir, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x\n');
+    expect(profileSetupToken({ cli: 'claude', path: dir, is_source: true }, dir)).toBe('sk-ant-oat01-x');
   });
 });
 

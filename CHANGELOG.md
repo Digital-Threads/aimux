@@ -4,9 +4,18 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.36.1] - 2026-12-05
+
+### Changed
+- **The source profile takes a setup-token too.** `aimux profile update main --token`
+  refused it as "your own ~/.claude login". It now keeps the token in `~/.claude/.env`,
+  which is private and reaches no other profile: `aimux run main` and `aimux use main`
+  start on it, and a plain `claude` outside aimux keeps its own login.
 
 ### Fixed
+- `--token sk-ant-oat…` failed with "too many arguments" and left the token in the shell
+  history. It now says plainly that `--token` takes no value (paste it when asked, or
+  pipe it in), and the message never repeats the token.
 - Handing off a codex session codex had packed (`rollout-*.jsonl.zst`) found no transcript
   to summarize and fell back to the session's first prompt. The end of a packed session
   is now read by stream, as much as a handoff takes (60,000 characters); for a 163 MB

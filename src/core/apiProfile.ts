@@ -357,7 +357,6 @@ export function setupTokenUpdateError(
   profile: { cli?: string; is_source?: boolean },
   options: { cli?: string; unsetEnv?: string[] },
 ): string | null {
-  if (profile.is_source) return `'${name}' is your own ~/.claude login; put a setup-token on a profile of its own: aimux profile add <name> --token`;
   const cli = options.cli ?? profile.cli ?? 'claude';
   if (cli !== 'claude') return `--token works only with the claude CLI, not ${cli}`;
   if (options.unsetEnv?.includes(SETUP_TOKEN_ENV)) return `--token and --unset-env ${SETUP_TOKEN_ENV} contradict each other`;
