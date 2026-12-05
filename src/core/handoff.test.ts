@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { zstdCompressSync } from 'node:zlib';
 import { buildHandoffPrompt, buildSummarizePrompt, handoffSession, readTranscript, type HandoffDeps } from './handoff.js';
 import type { AimuxConfig } from '../types/index.js';
 import type { UnifiedSession } from './unifiedSessions.js';
@@ -53,7 +54,20 @@ describe('readTranscript (codex)', () => {
     return { version: 1, shared_source: '/x', shared_sources: { codex: dir }, profiles: {}, private: [] } as AimuxConfig;
   }
 
-  it('matches the rollout by exact session id, not a substring', () => {
+  it("reads the end of a session codex packed, by stream", async () => {
+    // codex 0.156+ packs old rollouts into .jsonl.zst, some gigabytes long.
+    dir = mkdtempSync(join(tmpdir(), 'aimux-handoff-codex-'));
+    const day = join(dir, 'sessions', '2026', '06', '28');
+    mkdirSync(day, { recursive: true });
+    const body = `${'x'.repeat(70_000)}THE END`;
+    writeFileSync(join(day, `rollout-2026-06-28T11-00-00-${ID}.jsonl.zst`), zstdCompressSync(Buffer.from(body)));
+
+    const text = await readTranscript(codexConfig(), session({ cli: 'codex', sessionId: ID }));
+    expect(text.endsWith('THE END')).toBe(true);
+    expect(text.length).toBe(60_000);
+  });
+
+  it('matches the rollout by exact session id, not a substring', async () => {
     dir = mkdtempSync(join(tmpdir(), 'aimux-handoff-codex-'));
     const day = join(dir, 'sessions', '2026', '06', '28');
     mkdirSync(day, { recursive: true });
@@ -61,7 +75,7 @@ describe('readTranscript (codex)', () => {
     writeFileSync(join(day, `rollout-2026-06-28T10-00-00-${ID}-decoy.jsonl`), 'DECOY');
     writeFileSync(join(day, `rollout-2026-06-28T11-00-00-${ID}.jsonl`), 'REAL');
 
-    const text = readTranscript(codexConfig(), session({ cli: 'codex', sessionId: ID }));
+    const text = await readTranscript(codexConfig(), session({ cli: 'codex', sessionId: ID }));
     expect(text).toBe('REAL');
   });
 });

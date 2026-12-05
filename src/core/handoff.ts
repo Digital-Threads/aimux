@@ -1,4 +1,5 @@
-import { readFileSync, readdirSync, statSync, existsSync, unlinkSync } from 'node:fs';
+import { createReadStream, readFileSync, readdirSync, statSync, existsSync, unlinkSync } from 'node:fs';
+import * as zlib from 'node:zlib';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
@@ -43,13 +44,35 @@ function tail(text: string, budget: number): string {
   return text.length <= budget ? text : text.slice(text.length - budget);
 }
 
+/** The last `budget` characters of a rollout codex packed, read by stream: one runs to
+ *  gigabytes, more than can be unpacked at once. Empty on a Node with no zstd. */
+async function packedTail(filePath: string, budget: number): Promise<string> {
+  const unpack = (zlib as { createZstdDecompress?: () => NodeJS.ReadWriteStream }).createZstdDecompress;
+  if (!unpack) return '';
+
+  const source = createReadStream(filePath);
+  const text = source.pipe(unpack());
+  source.on('error', (err) => (text as unknown as { destroy(e: Error): void }).destroy(err));
+
+  // Four bytes a character at most: this many bytes always hold the last `budget` of them.
+  const keep = budget * 4;
+  let last = Buffer.alloc(0);
+  for await (const chunk of text) {
+    last = Buffer.concat([last, chunk as Buffer]);
+    if (last.length > keep) last = last.subarray(last.length - keep);
+  }
+
+  return tail(last.toString('utf-8'), budget);
+}
+
 /** Best-effort raw transcript text for a session, per source CLI. Returns '' if the
  *  transcript can't be located (caller falls back to the session intent). */
-export function readTranscript(config: AimuxConfig, session: UnifiedSession): string {
+export async function readTranscript(config: AimuxConfig, session: UnifiedSession): Promise<string> {
   try {
     if (session.cli === 'codex') {
       const root = join(expandHome(sourceFor(config, 'codex')), 'sessions');
       if (!existsSync(root)) return '';
+      let packed: string | undefined;
       const stack = [root];
       while (stack.length) {
         const dir = stack.pop()!;
@@ -61,10 +84,12 @@ export function readTranscript(config: AimuxConfig, session: UnifiedSession): st
           // match it exactly so a sibling whose name merely contains the id can't win.
           else if (name.startsWith('rollout-') && name.endsWith(`-${session.sessionId}.jsonl`)) {
             return tail(readFileSync(p, 'utf-8'), TRANSCRIPT_CHAR_BUDGET);
+          } else if (name.startsWith('rollout-') && name.endsWith(`-${session.sessionId}.jsonl.zst`)) {
+            packed = p; // codex packed it (0.156+); the plain one wins while both exist
           }
         }
       }
-      return '';
+      return packed ? await packedTail(packed, TRANSCRIPT_CHAR_BUDGET) : '';
     }
     // claude: projects/<cwdHashDir>/<sessionId>.jsonl
     if (!session.cwdHashDir) return '';
@@ -83,7 +108,7 @@ export function readTranscript(config: AimuxConfig, session: UnifiedSession): st
 
 export interface HandoffDeps {
   findSession(config: AimuxConfig, sessionId: string): UnifiedSession | undefined;
-  readTranscript(config: AimuxConfig, session: UnifiedSession): string;
+  readTranscript(config: AimuxConfig, session: UnifiedSession): string | Promise<string>;
   summarize(config: AimuxConfig, viaProfile: string, prompt: string): Promise<string>;
   launch(config: AimuxConfig, toProfile: string, seedPrompt: string): Promise<number>;
 }
@@ -144,7 +169,7 @@ export async function handoffSession(
   if (!session) {
     throw new Error(`Session '${sessionId}' not found`);
   }
-  const transcript = deps.readTranscript(config, session) || session.intent || '';
+  const transcript = (await deps.readTranscript(config, session)) || session.intent || '';
   if (!transcript) {
     throw new Error(`No transcript content found for session '${sessionId}'`);
   }

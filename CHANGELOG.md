@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- Handing off a codex session codex had packed (`rollout-*.jsonl.zst`) found no transcript
+  to summarize and fell back to the session's first prompt. The end of a packed session
+  is now read by stream, as much as a handoff takes (60,000 characters); for a 163 MB
+  packed file that took 5 seconds. `aimux logs` reads it the same way.
+
 ## [0.36.0] - 2026-12-05
 
 ### Added

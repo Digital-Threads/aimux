@@ -1518,7 +1518,7 @@ program
         process.exit(1);
       }
 
-      const raw = readTranscript(config, target);
+      const raw = await readTranscript(config, target);
       if (!raw) {
         console.error('Error: No transcript log found for this session');
         process.exit(1);
