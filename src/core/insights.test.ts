@@ -49,11 +49,23 @@ describe('windowPace', () => {
 
   it('carries a week over its working hours, so one working day does not read as running out', () => {
     // 7% nine hours into a week. Around the clock that is 130% by the reset; at twelve
-    // working hours a day there are 84 of them left, and 7% + 84 × (7% / 9) is 72%.
-    expect(windowPace(7, NOW + 7 * 24 * HOUR - 9 * HOUR, 7 * 24 * HOUR, NOW)).toMatchObject({ verdict: 'ok', projectedPct: 72, runsOutAt: null });
+    // working hours a day the week has 84, nine of them gone, and 7% + 75 × (7% / 9) is 65%.
+    expect(windowPace(7, NOW + 7 * 24 * HOUR - 9 * HOUR, 7 * 24 * HOUR, NOW)).toMatchObject({ verdict: 'ok', projectedPct: 65, runsOutAt: null });
 
     // Half the week gone and 60% with it is over pace on any count.
     expect(windowPace(60, NOW + 3.5 * 24 * HOUR, 7 * 24 * HOUR, NOW).verdict).toBe('over');
+  });
+
+  it('counts the working hours left from the week\'s start, not from a reading taken after the working day', () => {
+    // 14% sixteen hours in: the day's twelve working hours are spent, 72 are left. Started
+    // over at the reading, the evening would count as working hours and read 108%.
+    expect(windowPace(14, NOW + 7 * 24 * HOUR - 16 * HOUR, 7 * 24 * HOUR, NOW)).toMatchObject({ verdict: 'tight', projectedPct: 98, runsOutAt: null });
+
+    // 20% then runs out after 48 more working hours: the rest of the evening off, then
+    // four working days — 108 hours after the week opened, 92 from now.
+    const pace = windowPace(20, NOW + 7 * 24 * HOUR - 16 * HOUR, 7 * 24 * HOUR, NOW);
+    expect(pace).toMatchObject({ verdict: 'over', projectedPct: 140 });
+    expect((pace.runsOutAt! - NOW) / HOUR).toBe(92);
   });
 
   it('does not forecast from the very start of a window, whatever was used', () => {

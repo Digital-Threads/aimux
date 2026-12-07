@@ -22,16 +22,23 @@ const DAY = 24 * 3_600_000;
 // what the week will take, and every Monday would read as running out.
 const WORK_PER_DAY = DAY / 2;
 
-/** The working time in a stretch of `ms` that starts with work: whole days of it, and the rest up to a day's worth. */
+/** The working time in the first `ms` of a window, each day of it opening with its work. */
 const workIn = (ms: number) => Math.floor(ms / DAY) * WORK_PER_DAY + Math.min(ms % DAY, WORK_PER_DAY);
-/** How long from now until `work` of working time has passed: the other way round. */
-const untilWorked = (work: number) => Math.floor(work / WORK_PER_DAY) * DAY + (work % WORK_PER_DAY);
+/** How long after the window opened `work` of working time has passed: the other way round. */
+const untilWorked = (work: number) => {
+  if (work <= 0) return 0;
+
+  const days = Math.ceil(work / WORK_PER_DAY) - 1;
+  return days * DAY + (work - days * WORK_PER_DAY);
+};
 
 /**
  * Judge one window by its pace: `pct` used over the part of the window already gone,
  * carried to the reset. A window is `over` when that lands past 100% — it will run out
  * first — and `tight` from 85%. A window of more than a day is carried over its working
- * hours (see WORK_PER_DAY); a shorter one over the clock.
+ * hours (see WORK_PER_DAY), counted from the window's start for the part gone and the
+ * part left alike — a reading taken in the evening does not start a new working day — and
+ * a shorter one over the clock.
  *
  * No forecast without a reset time, nor from the very start of a window: not in its first
  * hundredth at all (one large request would project to thousands of percent), and not in
@@ -49,11 +56,12 @@ export function windowPace(pct: number, resetsAt: number | undefined, lengthMs: 
   }
 
   const isLong = lengthMs > DAY;
-  const perMs = pct / (isLong ? workIn(elapsed) : elapsed);
+  const worked = isLong ? workIn(elapsed) : elapsed;
+  const perMs = pct / worked;
   // Judged before rounding: 99.6% is not running out.
-  const projected = pct + perMs * (isLong ? workIn(left) : left);
+  const projected = pct + perMs * (isLong ? workIn(lengthMs) - worked : left);
   const toFull = (100 - pct) / perMs;
-  const runsOutAt = projected >= 100 ? Math.round(now + (isLong ? untilWorked(toFull) : toFull)) : null;
+  const runsOutAt = projected >= 100 ? Math.round(isLong ? now - elapsed + untilWorked(worked + toFull) : now + toFull) : null;
 
   return {
     pct,
