@@ -522,6 +522,66 @@ describe('aimux mod', () => {
     expect(header({ indicator: 'none', description: 'All Systems Operational' })).toBe('▸ main  5h 13% · 7d 17%  ← this session');
   });
 
+  describe('agents started near a limit', () => {
+    /** The engine starting agents: what each one would run on, in order. */
+    function agentsBeneath(on: On) {
+      const ran: string[] = [];
+      on('agent.spawn', (_$, e) => {
+        ran.push(e.model ?? '');
+        return { model: e.model ?? '', agentId: `a${ran.length}` };
+      });
+
+      return async ($: Engine, model: string) => {
+        await $.agent.spawn({
+          tool_use_id: 'toolu_1', prompt: 'look into it', description: 'look', subagentType: 'general-purpose',
+          provider: { plugin: 'engine', tier: 'core' }, model, parentModel: 'claude-opus-5-5', background: false, fork: false,
+        });
+        return ran[ran.length - 1];
+      };
+    }
+    const nearlySpent = [{ kind: 'five_hour', percentUsed: 92, resetsAt: 'r1' }] as SessionRateLimit[];
+
+    test('run on the smaller model chosen in /config, said once per window', { options: { budgetModel: 'sonnet' } }, async ($, on) => {
+      mock.clock(on, { now: 0 });
+      const seen = launchedByAimux(on, undefined, '', nearlySpent);
+      const spawn = agentsBeneath(on);
+      await $.session.start(START);
+
+      expect(await spawn($, 'opus')).toBe('sonnet');
+      expect(await spawn($, 'opus')).toBe('sonnet');
+      expect(seen.toasts.filter((t) => t.includes('new subagents run on sonnet'))).toEqual(['dt is at 92% of its 5-hour window: new subagents run on sonnet until it resets.']);
+    });
+
+    test('keep a model already smaller than the one chosen', { options: { budgetModel: 'sonnet' } }, async ($, on) => {
+      mock.clock(on, { now: 0 });
+      launchedByAimux(on, undefined, '', nearlySpent);
+      const spawn = agentsBeneath(on);
+      await $.session.start(START);
+
+      expect(await spawn($, 'claude-haiku-4-5')).toBe('claude-haiku-4-5');
+    });
+
+    test('keep their model when none is chosen, and the person is told how to choose one', async ($, on) => {
+      mock.clock(on, { now: 0 });
+      const seen = launchedByAimux(on, undefined, '', nearlySpent);
+      const spawn = agentsBeneath(on);
+      await $.session.start(START);
+
+      expect(await spawn($, 'opus')).toBe('opus');
+      expect(seen.toasts.some((t) => t.includes('subagents and workflows will use up the rest of it fast') && t.includes('Subagents near a limit'))).toBe(true);
+    });
+
+    test('are left alone while the subscription has room', { options: { budgetModel: 'haiku' } }, async ($, on) => {
+      mock.clock(on, { now: 0 });
+      const seen = launchedByAimux(on, undefined, '', [{ kind: 'five_hour', percentUsed: 60 }] as SessionRateLimit[]);
+      const spawn = agentsBeneath(on);
+      await $.session.start(START);
+
+      expect(await spawn($, 'opus')).toBe('opus');
+      expect(seen.toasts.some((t) => t.includes('subagents'))).toBe(false);
+    });
+  });
+
   test('stays silent in a session aimux did not launch', async ($, on) => {
     const clock = mock.clock(on);
     engineBeneath(on);

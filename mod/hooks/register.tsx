@@ -446,6 +446,40 @@ async function refusedOverLimit($: EngineInterface) {
   if (tightest && tightest.percentUsed >= SPENT_AT) await spent($, tightest, await $.clock.now());
 }
 
+/** A model's size, smallest first, from an alias or an id; unknown for any other name. */
+function sizeOf(model: string | undefined): number | undefined {
+  const m = model?.toLowerCase() ?? '';
+  const at = ['haiku', 'sonnet', 'opus', 'fable'].findIndex((family) => m.includes(family));
+  return at === -1 ? undefined : at;
+}
+
+/**
+ * A subagent or workflow agent about to start while this subscription is nearly spent:
+ * a big workflow would take the rest of the window. Said once per window; with a smaller
+ * model chosen in /config (`budgetModel`), agents that would run on a bigger one run on it.
+ */
+async function guardSpawn($: EngineInterface, model: string | undefined, budgetModel: string): Promise<string | undefined> {
+  if (!current) return undefined;
+
+  const { rateLimits } = await $.session.usage();
+  const window = rateLimits.filter((w) => w.kind in WINDOW_NAME).sort((a, b) => b.percentUsed - a.percentUsed)[0];
+  if (!window || window.percentUsed < WARN_AT) return undefined;
+
+  const asked = sizeOf(model);
+  const smaller = budgetModel !== 'off' && asked !== undefined && sizeOf(budgetModel)! < asked ? budgetModel : undefined;
+
+  const key = `guard:${window.kind}:${window.resetsAt ?? ''}`;
+  if (!warned.has(key)) {
+    warned.add(key);
+    const head = `${current} is at ${Math.round(window.percentUsed)}% of its ${windowName(window)} window`;
+    notice($, smaller
+      ? `${head}: new subagents run on ${smaller} until it resets.`
+      : `${head}: subagents and workflows will use up the rest of it fast.${budgetModel === 'off' ? ' In /config, "Subagents near a limit" can run them on a smaller model.' : ''}`, 20_000, 'guard');
+  }
+
+  return smaller;
+}
+
 /** The person ran /exit after an offer: tell aimux, so it moves without asking again —
  *  for an early one, to where it named, with no limit hit to wait for. */
 async function agreeToMove($: EngineInterface) {
@@ -455,7 +489,9 @@ async function agreeToMove($: EngineInterface) {
   else if (early) await $.fs.write(handoff, `${early.to}\nanytime`);
 }
 
-export const register: Register = (on) => {
+export const register: Register = (on, options) => {
+  const budgetModel = typeof options.budgetModel === 'string' ? options.budgetModel : 'off';
+
   on('session.start', async ($, e, next) => {
     current = await $.env.get('AIMUX_RUN_PROFILE');
     const self = await $.env.get('AIMUX_SELF');
@@ -523,6 +559,15 @@ export const register: Register = (on) => {
     await show($);
     $.clock.after(0, () => void refresh($));
     return next(e);
+  });
+
+  // A fork keeps its parent's model, and a resumed agent its own: only a new agent is
+  // guarded.
+  on('agent.spawn', async ($, e, next) => {
+    if (e.fork || e.resume) return next(e);
+
+    const smaller = await guardSpawn($, e.model ?? e.parentModel, budgetModel);
+    return next(smaller ? { ...e, model: smaller } : e);
   });
 
   on('session.state', async ($, e, next) => {

@@ -9,5 +9,19 @@
   "engines": {
     "claude-code": ">=2.1.333"
   },
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "budgetModel": {
+      "type": "string",
+      "title": "Subagents near a limit",
+      "description": "From 90% of this subscription's 5-hour or weekly window, new subagents and workflow agents that would run on a bigger model run on this one, so a big workflow does not spend the last of it. off: they keep their model, and you are told once per window.",
+      "required": false,
+      "default": "off",
+      "options": [
+        "off",
+        "sonnet",
+        "haiku"
+      ]
+    }
+  }
 }
