@@ -22,10 +22,17 @@ export interface UsageRow {
 // 2: a codex call is keyed by its figures (was: its timestamp), a request repeated within
 // a claude transcript is kept once.
 // 3: a claude request keeps the part of its cache writes kept for an hour.
-const VERSION = 3;
-/** What a codex rollout's index still reads as: codex writes no cache, so 3 added nothing
- *  to it, and a packed rollout runs to gigabytes to read again. */
-const CODEX_SINCE = 2;
+// 4: a codex call is read from the record codex 0.174 writes of it, when there is one.
+const VERSION = 4;
+
+/** The oldest index still good for a file. A claude transcript's rows did not change in
+ *  4. A packed rollout runs to gigabytes and predates codex 0.174, so 3 and 4 add nothing
+ *  to it. */
+function oldestKept(filePath: string, kind: 'claude' | 'codex'): number {
+  if (kind === 'claude') return 3;
+
+  return filePath.endsWith(PACKED) ? 2 : 4;
+}
 
 interface TranscriptIndex {
   v: number;
@@ -50,6 +57,8 @@ interface CodexState {
   cwd: string | null;
   /** The running total the last counted call stated: the same total again is no new call. */
   total: number;
+  /** codex 0.174 on: each call has a record of its own, and its token_count is a repeat. */
+  records?: true;
 }
 
 const CHUNK_BYTES = 1 << 20;
@@ -58,7 +67,7 @@ const MARKER = Buffer.from('"usage"');
 // Since claude 2.1.300 a transcript also stores the requests themselves, some many
 // megabytes. None is a reply to count, and searching one for MARKER reads all of it.
 const REQUEST_RECORD = Buffer.from('{"type":"api-request');
-const CODEX_MARKERS = ['"token_count"', '"turn_context"', '"session_meta"'].map((m) => Buffer.from(m));
+const CODEX_MARKERS = ['"token_count"', '"token_usage_record"', '"turn_context"', '"session_meta"'].map((m) => Buffer.from(m));
 
 const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
 
@@ -159,8 +168,10 @@ function codexRowOf(raw: string, state: CodexState, fallbackSessionId: string, f
     return null;
   }
 
+  if (line.type === 'token_usage_record') return codexRecordRow(line, state, fallbackSessionId, fallbackMs);
+
   const spent = payload.info?.last_token_usage;
-  if (line.type !== 'event_msg' || payload.type !== 'token_count' || !spent) return null;
+  if (line.type !== 'event_msg' || payload.type !== 'token_count' || !spent || state.records) return null;
 
   const total = num(payload.info.total_token_usage?.total_tokens);
   if (total === state.total) return null;
@@ -179,6 +190,35 @@ function codexRowOf(raw: string, state: CodexState, fallbackSessionId: string, f
     model: state.model || 'gpt-5-codex',
     cwd: state.cwd,
     usage: [Math.max(0, input - cached), 0, cached, output, 0, 0],
+  };
+}
+
+/**
+ * A call as codex 0.174 records it: the model that answered (a turn can switch models),
+ * the response's id, which a fork's copy of the call keeps too, and the cache writes
+ * apart. From the first one on, token_count only repeats what a record said.
+ */
+function codexRecordRow(line: any, state: CodexState, fallbackSessionId: string, fallbackMs: number): UsageRow | null {
+  const { payload } = line;
+  const spent = payload.usage;
+  if (!spent) return null;
+
+  state.records = true;
+  const parsed = typeof line.timestamp === 'string' ? Date.parse(line.timestamp) : NaN;
+  const input = num(spent.input_tokens);
+  // Both parts of input_tokens, as the cached part always was.
+  const cached = num(spent.cached_input_tokens);
+  const written = num(spent.cache_write_input_tokens);
+  const output = num(spent.output_tokens);
+  const model = typeof payload.model === 'string' && payload.model ? payload.model : state.model;
+
+  return {
+    key: typeof payload.response_id === 'string' && payload.response_id ? `codex:${payload.response_id}` : `codex:${num(payload.thread_token_usage?.total_tokens)}:${input}:${cached}:${output}`,
+    at: Number.isNaN(parsed) ? fallbackMs : parsed,
+    sessionId: state.sessionId || fallbackSessionId,
+    model: model || 'gpt-5-codex',
+    cwd: state.cwd,
+    usage: [Math.max(0, input - cached - written), written, cached, output, 0, 0],
   };
 }
 
@@ -238,7 +278,7 @@ function headOf(fd: number): string {
 function savedIndex(filePath: string, head: string, kind: 'claude' | 'codex'): TranscriptIndex | null {
   try {
     const saved = JSON.parse(readFileSync(indexPath(filePath), 'utf-8')) as TranscriptIndex;
-    const isCurrent = saved.v === VERSION || (kind === 'codex' && saved.v >= CODEX_SINCE && saved.v < VERSION);
+    const isCurrent = saved.v >= oldestKept(filePath, kind) && saved.v <= VERSION;
     if (isCurrent) saved.rows?.forEach((row) => { row.usage[5] ??= 0; });
 
     return isCurrent && saved.head === head && Array.isArray(saved.rows) && typeof saved.lines === 'number' ? saved : null;

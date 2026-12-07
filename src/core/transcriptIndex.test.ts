@@ -240,6 +240,55 @@ describe('codexCalls', () => {
 
     expect(outputs()).toEqual([10, 20, 10]);
   });
+
+  // codex 0.174 writes a record of each call before its token_count: the model that
+  // answered, the response's id, and the cache writes apart.
+  const record = (second: number, response: string, model: string, input: number, cached: number, written: number, output: number) => JSON.stringify({
+    timestamp: `2026-12-07T10:00:0${second}.000Z`,
+    type: 'token_usage_record',
+    payload: { session_id: 'sess-1', response_id: response, model, usage: { input_tokens: input, cached_input_tokens: cached, cache_write_input_tokens: written, output_tokens: output } },
+  });
+
+  it('counts the calls codex 0.174 records, each by the model that answered it, and not their token_count again', () => {
+    writeFileSync(rollout(), [
+      meta, turn('gpt-6.2-astra'),
+      record(1, 'resp_a', 'gpt-6.2-astra', 100, 40, 20, 10), call(1, 110, 100, 40, 10),
+      record(2, 'resp_b', 'gpt-6.2-sol', 200, 150, 0, 20), call(2, 330, 200, 150, 20),
+    ].join('\n') + '\n');
+
+    expect(codexCalls(rollout(), 0).rows).toEqual([
+      { key: 'codex:resp_a', at: Date.parse('2026-12-07T10:00:01.000Z'), sessionId: 'sess-1', model: 'gpt-6.2-astra', cwd: '/srv/shop', usage: [40, 20, 40, 10, 0, 0] },
+      { key: 'codex:resp_b', at: Date.parse('2026-12-07T10:00:02.000Z'), sessionId: 'sess-1', model: 'gpt-6.2-sol', cwd: '/srv/shop', usage: [50, 0, 150, 20, 0, 0] },
+    ]);
+  });
+
+  it('counts the calls an older codex wrote before a session was resumed on 0.174, once each', () => {
+    writeFileSync(rollout(), [meta, turn('gpt-6'), call(1, 110, 100, 40, 10), record(2, 'resp_b', 'gpt-6.2-sol', 200, 150, 0, 20), call(2, 330, 200, 150, 20)].join('\n') + '\n');
+
+    expect(codexCalls(rollout(), 0).rows.map((row) => [row.model, row.usage[3]])).toEqual([['gpt-6', 10], ['gpt-6.2-sol', 20]]);
+  });
+
+  it('keeps skipping token_count once records began, across reads', () => {
+    writeFileSync(rollout(), [meta, record(1, 'resp_a', 'gpt-6.2-sol', 100, 40, 0, 10)].join('\n') + '\n');
+    codexCalls(rollout(), 0);
+
+    appendFileSync(rollout(), [call(1, 110, 100, 40, 10), record(2, 'resp_b', 'gpt-6.2-sol', 200, 150, 0, 20), call(2, 330, 200, 150, 20)].join('\n') + '\n');
+
+    expect(outputs()).toEqual([10, 20]);
+  });
+
+  it('reads a rollout again when what was kept predates the records', () => {
+    writeFileSync(rollout(), [meta, record(1, 'resp_a', 'gpt-6.2-sol', 100, 40, 0, 10), call(1, 110, 100, 40, 10)].join('\n') + '\n');
+    codexCalls(rollout(), 0);
+
+    const kept = join(root, '.aimux', 'usage-index');
+    for (const name of readdirSync(kept)) {
+      const index = JSON.parse(readFileSync(join(kept, name), 'utf-8'));
+      writeFileSync(join(kept, name), JSON.stringify({ ...index, v: 3, rows: index.rows.map((r: any) => ({ ...r, key: 'codex:110:100:40:10', model: 'gpt-6' })) }));
+    }
+
+    expect(codexCalls(rollout(), 0).rows.map((row) => [row.key, row.model])).toEqual([['codex:resp_a', 'gpt-6.2-sol']]);
+  });
 });
 
 describe('openScanNotes', () => {
