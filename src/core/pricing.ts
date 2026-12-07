@@ -12,6 +12,8 @@ import type { UsageTotals } from './usage.js';
 export interface ModelPricing {
   input: number;
   cacheWrite: number;
+  /** A cache write kept for an hour, where the provider prices it apart. */
+  cacheWrite1h?: number;
   cacheRead: number;
   output: number;
   /** Prices for a request whose prompt (input, cache writes and cache reads together)
@@ -19,12 +21,12 @@ export interface ModelPricing {
   longPrompt?: { tokens: number; pricing: ModelPricing };
 }
 
-/** Anthropic list price at the 5-minute cache-write tier (1.25× input; the 1-hour
- *  tier is 2× and transcripts do not always say which one was written). Cache reads
- *  are passed in per model — the old 0.1× input convention stopped holding at
- *  Opus 5.5, which reads at 0.05×. */
+/** Anthropic list price: a cache write kept 5 minutes costs 1.25× input, one kept an
+ *  hour 2× (Claude Code writes for an hour; a transcript that does not say which is
+ *  priced at 5 minutes). Cache reads are passed in per model — the old 0.1× input
+ *  convention stopped holding at Opus 5.5, which reads at 0.05×. */
 function claudeTier(input: number, output: number, cacheRead: number): ModelPricing {
-  return { input, cacheWrite: input * 1.25, cacheRead, output };
+  return { input, cacheWrite: input * 1.25, cacheWrite1h: input * 2, cacheRead, output };
 }
 
 /** OpenAI publishes all four figures; the short-context (<272K) row is used. */
@@ -145,19 +147,25 @@ export function hasPricing(model: string): boolean {
   return resolvePricing(model) !== null;
 }
 
+/** Token totals as a price needs them: how much of the cache writes was kept for an hour. */
+export type PricedTotals = UsageTotals & { cacheCreation1hInputTokens?: number };
+
 /** Estimate USD for one model's token totals over `requests` requests. A model whose
  *  price depends on the prompt's length is priced by the average prompt, so a sum must
  *  hold only requests on one side of the line. Returns 0 for unknown models. */
-export function estimateCost(totals: UsageTotals, model: string, requests = 1): number {
+export function estimateCost(totals: PricedTotals, model: string, requests = 1): number {
   let p = resolvePricing(model);
   if (!p) return 0;
 
   const prompt = totals.inputTokens + totals.cacheCreationInputTokens + totals.cacheReadInputTokens;
   if (p.longPrompt && prompt / requests > p.longPrompt.tokens) p = p.longPrompt.pricing;
 
+  const oneHour = Math.min(totals.cacheCreation1hInputTokens ?? 0, totals.cacheCreationInputTokens);
+
   return (
     (totals.inputTokens * p.input +
-      totals.cacheCreationInputTokens * p.cacheWrite +
+      (totals.cacheCreationInputTokens - oneHour) * p.cacheWrite +
+      oneHour * (p.cacheWrite1h ?? p.cacheWrite) +
       totals.cacheReadInputTokens * p.cacheRead +
       totals.outputTokens * p.output) /
     1_000_000

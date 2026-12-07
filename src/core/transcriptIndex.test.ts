@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { appendFileSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, statSync, writeSync, closeSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeSync, closeSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { getAimuxDir, setAimuxDir } from './paths.js';
@@ -54,7 +54,7 @@ describe('usageRows', () => {
       sessionId: 'session-a',
       model: 'claude-opus-4-7',
       cwd: '/srv/shop',
-      usage: [10, 0, 0, 5, 0],
+      usage: [10, 0, 0, 5, 0, 0],
     }]);
   });
 
@@ -143,6 +143,30 @@ describe('usageRows', () => {
   it('answers nothing for a file that is not there', () => {
     expect(usageRows(join(root, 'missing.jsonl'), 0)).toEqual([]);
   });
+
+  it('keeps apart the cache writes kept for an hour, which cost more', () => {
+    const line = JSON.stringify({
+      type: 'assistant', requestId: 'r1', timestamp: '2026-05-14T00:00:00.000Z',
+      message: { model: 'claude-opus-5-5', usage: { input_tokens: 10, cache_creation_input_tokens: 40, cache_creation: { ephemeral_1h_input_tokens: 30, ephemeral_5m_input_tokens: 10 }, output_tokens: 5 } },
+    });
+    writeFileSync(file, `${line}\n`);
+
+    expect(usageRows(file, 0)[0].usage).toEqual([10, 40, 0, 5, 0, 30]);
+  });
+
+  it('reads a transcript again when what was kept predates the 1-hour split', () => {
+    const line = JSON.stringify({ type: 'assistant', requestId: 'r1', message: { model: 'claude-opus-5-5', usage: { cache_creation_input_tokens: 40, cache_creation: { ephemeral_1h_input_tokens: 40 } } } });
+    writeFileSync(file, `${line}\n`);
+    usageRows(file, 0);
+
+    const kept = join(root, '.aimux', 'usage-index');
+    for (const name of readdirSync(kept)) {
+      const index = JSON.parse(readFileSync(join(kept, name), 'utf-8'));
+      writeFileSync(join(kept, name), JSON.stringify({ ...index, v: 2, rows: index.rows.map((r: any) => ({ ...r, usage: r.usage.slice(0, 5) })) }));
+    }
+
+    expect(usageRows(file, 0)[0].usage[5]).toBe(40);
+  });
 });
 
 describe('codexCalls', () => {
@@ -162,8 +186,8 @@ describe('codexCalls', () => {
     writeFileSync(rollout(), [meta, turn('gpt-6'), call(1, 110, 100, 40, 10), call(2, 330, 200, 150, 20)].join('\n') + '\n');
 
     expect(codexCalls(rollout(), 0).rows).toEqual([
-      { key: 'codex:110:100:40:10', at: Date.parse('2026-06-28T10:00:01.000Z'), sessionId: 'sess-1', model: 'gpt-6', cwd: '/srv/shop', usage: [60, 0, 40, 10, 0] },
-      { key: 'codex:330:200:150:20', at: Date.parse('2026-06-28T10:00:02.000Z'), sessionId: 'sess-1', model: 'gpt-6', cwd: '/srv/shop', usage: [50, 0, 150, 20, 0] },
+      { key: 'codex:110:100:40:10', at: Date.parse('2026-06-28T10:00:01.000Z'), sessionId: 'sess-1', model: 'gpt-6', cwd: '/srv/shop', usage: [60, 0, 40, 10, 0, 0] },
+      { key: 'codex:330:200:150:20', at: Date.parse('2026-06-28T10:00:02.000Z'), sessionId: 'sess-1', model: 'gpt-6', cwd: '/srv/shop', usage: [50, 0, 150, 20, 0, 0] },
     ]);
   });
 
@@ -263,8 +287,8 @@ describe('helperUsage', () => {
     writeFileSync(file, `${reply('r1', 5)}\n${reply('r1', 5)}\n${reply('r2', 2)}\n${synthetic}\n${haiku}\n`);
 
     expect(helperUsage(file, 0)).toEqual([
-      { sessionId: 'session-a', model: 'claude-opus-4-7', at: Date.parse('2026-05-14T00:00:00.000Z'), cwd: '/srv/shop', usage: [20, 0, 0, 7, 0], requests: 2 },
-      { sessionId: 'p', model: 'claude-haiku-4-5', at: Date.parse('2026-05-14T00:00:09.000Z'), cwd: '/srv/shop', usage: [3, 0, 0, 1, 0], requests: 1 },
+      { sessionId: 'session-a', model: 'claude-opus-4-7', at: Date.parse('2026-05-14T00:00:00.000Z'), cwd: '/srv/shop', usage: [20, 0, 0, 7, 0, 0], requests: 2 },
+      { sessionId: 'p', model: 'claude-haiku-4-5', at: Date.parse('2026-05-14T00:00:09.000Z'), cwd: '/srv/shop', usage: [3, 0, 0, 1, 0, 0], requests: 1 },
     ]);
   });
 });

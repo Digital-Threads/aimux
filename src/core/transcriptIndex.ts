@@ -14,16 +14,21 @@ export interface UsageRow {
   model: string;
   /** The directory the session ran in, when the transcript says. */
   cwd: string | null;
-  /** input, cache write, cache read, output tokens, and the cost when the provider gave one. */
-  usage: [number, number, number, number, number];
+  /** input, cache write, cache read, output tokens, the cost when the provider gave one,
+   *  and how much of the cache write was kept for an hour (it costs more). */
+  usage: [number, number, number, number, number, number];
 }
 
 // 2: a codex call is keyed by its figures (was: its timestamp), a request repeated within
 // a claude transcript is kept once.
-const VERSION = 2;
+// 3: a claude request keeps the part of its cache writes kept for an hour.
+const VERSION = 3;
+/** What a codex rollout's index still reads as: codex writes no cache, so 3 added nothing
+ *  to it, and a packed rollout runs to gigabytes to read again. */
+const CODEX_SINCE = 2;
 
 interface TranscriptIndex {
-  v: typeof VERSION;
+  v: number;
   /** A fingerprint of the file's first bytes: a different start is a different file. */
   head: string;
   /** How far the file has been read: the end of its last complete line. */
@@ -109,6 +114,7 @@ function rowOf(raw: string, lineIndex: number, fallbackSessionId: string, fallba
       num(usage.cache_read_input_tokens),
       num(usage.output_tokens),
       num(usage.estimated_cost_usd ?? usage.cost_usd),
+      num(usage.cache_creation?.ephemeral_1h_input_tokens),
     ],
   };
 }
@@ -172,7 +178,7 @@ function codexRowOf(raw: string, state: CodexState, fallbackSessionId: string, f
     // Priced as the codex flagship when the rollout names no model, never at $0.
     model: state.model || 'gpt-5-codex',
     cwd: state.cwd,
-    usage: [Math.max(0, input - cached), 0, cached, output, 0],
+    usage: [Math.max(0, input - cached), 0, cached, output, 0, 0],
   };
 }
 
@@ -229,10 +235,13 @@ function headOf(fd: number): string {
 }
 
 /** The index kept for a file, if it is still that file's. */
-function savedIndex(filePath: string, head: string): TranscriptIndex | null {
+function savedIndex(filePath: string, head: string, kind: 'claude' | 'codex'): TranscriptIndex | null {
   try {
     const saved = JSON.parse(readFileSync(indexPath(filePath), 'utf-8')) as TranscriptIndex;
-    return saved.v === VERSION && saved.head === head && Array.isArray(saved.rows) && typeof saved.lines === 'number' ? saved : null;
+    const isCurrent = saved.v === VERSION || (kind === 'codex' && saved.v >= CODEX_SINCE && saved.v < VERSION);
+    if (isCurrent) saved.rows?.forEach((row) => { row.usage[5] ??= 0; });
+
+    return isCurrent && saved.head === head && Array.isArray(saved.rows) && typeof saved.lines === 'number' ? saved : null;
   } catch {
     return null; // never read before
   }
@@ -282,10 +291,10 @@ function readIndexed(filePath: string, mtimeMs: number, kind: 'claude' | 'codex'
 
     // A packed rollout is read once, in full and by stream (indexPackedRollout): here only
     // what that reading kept. It runs to gigabytes, past what can be unpacked at once.
-    if (filePath.endsWith(PACKED)) return savedIndex(filePath, index.head);
+    if (filePath.endsWith(PACKED)) return savedIndex(filePath, index.head, kind);
 
     // The same start and at least as long as last time: the file that was read, grown.
-    const saved = savedIndex(filePath, index.head);
+    const saved = savedIndex(filePath, index.head, kind);
     if (saved && saved.offset <= fstatSync(fd).size) index = saved;
 
     const startedAt = index.offset;
@@ -351,7 +360,7 @@ export function packedRolloutKept(filePath: string): boolean {
   try {
     const fd = openSync(filePath, 'r');
     try {
-      return savedIndex(filePath, headOf(fd)) !== null;
+      return savedIndex(filePath, headOf(fd), 'codex') !== null;
     } finally {
       closeSync(fd);
     }
@@ -486,7 +495,7 @@ export function helperUsage(filePath: string, mtimeMs: number): HelperUsage[] {
     const threshold = resolvePricing(row.model)?.longPrompt?.tokens;
     const isLong = threshold !== undefined && row.usage[0] + row.usage[1] + row.usage[2] > threshold;
     const key = `${row.sessionId}\n${row.model}\n${isLong}`;
-    const sum = sums.get(key) ?? { sessionId: row.sessionId, model: row.model, at: row.at, cwd: row.cwd, usage: [0, 0, 0, 0, 0], requests: 0 };
+    const sum = sums.get(key) ?? { sessionId: row.sessionId, model: row.model, at: row.at, cwd: row.cwd, usage: [0, 0, 0, 0, 0, 0], requests: 0 };
     sum.requests += 1;
     sum.at = Math.max(sum.at, row.at);
     sum.cwd ??= row.cwd;
@@ -503,6 +512,8 @@ export function helperUsage(filePath: string, mtimeMs: number): HelperUsage[] {
 
   return [...sums.values()];
 }
+
+const NOTES_VERSION = 2;
 
 /**
  * The notes kept between scans (`~/.aimux/usage-index/files.json`). A machine that has
@@ -523,7 +534,8 @@ export function openScanNotes(): {
 
   try {
     const saved = JSON.parse(readFileSync(path, 'utf-8'));
-    if (saved.v === 1 && saved.files && typeof saved.files === 'object') files = saved.files;
+    // 2: a helper's sums keep the part of its cache writes kept for an hour.
+    if (saved.v === NOTES_VERSION && saved.files && typeof saved.files === 'object') files = saved.files;
   } catch {
     // first scan
   }
@@ -557,7 +569,7 @@ export function openScanNotes(): {
       if (!isDirty) return;
 
       try {
-        writeIndexFile(path, { v: 1, files });
+        writeIndexFile(path, { v: NOTES_VERSION, files });
       } catch {
         // the notes only save time
       }

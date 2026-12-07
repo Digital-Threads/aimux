@@ -42,6 +42,8 @@ export interface UsageOptions {
 interface UsagePayload {
   input_tokens?: unknown;
   cache_creation_input_tokens?: unknown;
+  /** The part of the cache writes kept for an hour (aimux's own field, from `cache_creation`). */
+  cache_creation_1h_input_tokens?: unknown;
   cache_read_input_tokens?: unknown;
   output_tokens?: unknown;
   estimated_cost_usd?: unknown;
@@ -89,6 +91,7 @@ function addUsage(summary: UsageTotals, usage: UsagePayload, model: string, requ
             cacheReadInputTokens,
             outputTokens,
             estimatedCostUsd: 0,
+            cacheCreation1hInputTokens: numberValue(usage.cache_creation_1h_input_tokens),
           },
           model,
           requests,
@@ -153,11 +156,12 @@ function collectUsageRecords(config: AimuxConfig, options: UsageOptions = {}): U
 type ScanNotes = ReturnType<typeof openScanNotes>;
 
 function payloadOf(row: Pick<UsageRow, 'usage'>): UsagePayload {
-  const [input, cacheWrite, cacheRead, output, cost] = row.usage;
+  const [input, cacheWrite, cacheRead, output, cost, cacheWrite1h] = row.usage;
 
   return {
     input_tokens: input,
     cache_creation_input_tokens: cacheWrite,
+    cache_creation_1h_input_tokens: cacheWrite1h,
     cache_read_input_tokens: cacheRead,
     output_tokens: output,
     estimated_cost_usd: cost,

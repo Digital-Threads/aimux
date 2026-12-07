@@ -117,7 +117,7 @@ describe('official list prices', () => {
 
   for (const [model, price] of cases) {
     it(`prices ${model} at its list price`, () => {
-      expect(resolvePricing(model)).toEqual(price);
+      expect(resolvePricing(model)).toMatchObject(price);
     });
   }
 
@@ -137,5 +137,34 @@ describe('official list prices', () => {
 
   it('prices a [1m] model id like its base id', () => {
     expect(resolvePricing('claude-opus-5-5[1m]')).toEqual(resolvePricing('claude-opus-5-5'));
+  });
+});
+
+describe('cache writes kept for an hour', () => {
+  // Claude Code writes its prompt cache for an hour: Anthropic bills that at twice the
+  // input price, the 5-minute writes at 1.25×. All were priced as 5-minute writes.
+  it('prices the 1-hour part of the cache writes at twice the input', () => {
+    const cost = estimateCost({ ...totals({ cacheCreationInputTokens: 1_000_000 }), cacheCreation1hInputTokens: 600_000 }, 'claude-opus-5-5');
+
+    expect(cost).toBeCloseTo(0.4 * 5 + 0.6 * 8, 9);
+  });
+
+  it('prices every Claude model\'s 1-hour writes at twice its input, on the long-prompt tier too', () => {
+    for (const model of ['claude-opus-5-5', 'claude-opus-4-1', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-4-5']) {
+      const p = resolvePricing(model)!;
+      expect(p.cacheWrite1h).toBe(p.input * 2);
+    }
+    const haiku = resolvePricing('claude-haiku-5-5')!;
+    expect(haiku.longPrompt!.pricing.cacheWrite1h).toBe(haiku.longPrompt!.pricing.input * 2);
+  });
+
+  it('prices 1-hour writes as plain cache writes where the provider has no such tier', () => {
+    const cost = estimateCost({ ...totals({ cacheCreationInputTokens: 1_000_000 }), cacheCreation1hInputTokens: 1_000_000 }, 'gpt-6.2-sol');
+
+    expect(cost).toBeCloseTo(2.5, 9);
+  });
+
+  it('prices cache writes at the 5-minute tier when the transcript does not say', () => {
+    expect(estimateCost(totals({ cacheCreationInputTokens: 1_000_000 }), 'claude-opus-5-5')).toBeCloseTo(5, 9);
   });
 });

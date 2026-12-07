@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { zstdCompressSync } from 'node:zlib';
@@ -184,6 +184,18 @@ describe('codex usage from compressed rollouts', () => {
     await warmCompressedRollouts(config());
 
     expect(await warmCompressedRollouts(config())).toBe(0);
+  });
+
+  it('keeps what an older aimux read from a compressed rollout: codex writes no cache, nothing to read again', async () => {
+    await warmCompressedRollouts(config());
+    const kept = join(dir, 'aimux', 'usage-index');
+    for (const name of readdirSync(kept).filter((n) => n !== 'files.json')) {
+      const index = JSON.parse(readFileSync(join(kept, name), 'utf-8'));
+      writeFileSync(join(kept, name), JSON.stringify({ ...index, v: 2, rows: index.rows.map((r: any) => ({ ...r, usage: r.usage.slice(0, 5) })) }));
+    }
+
+    expect(await warmCompressedRollouts(config())).toBe(0);
+    expect(unknown()).toMatchObject({ cacheReadInputTokens: 4000, inputTokens: 6000, outputTokens: 2000 });
   });
 
   it('leaves alone rollouts older than the window asked for', async () => {

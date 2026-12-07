@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AimuxConfig } from '../types/index.js';
@@ -515,6 +515,32 @@ describe('usageReport', () => {
 
 describe('what a scan remembers about a transcript', () => {
   const work = () => summarizeUsage(makeConfig()).find((s) => s.profile === 'work')!.requests;
+
+  // claude-opus-4-7 lists input at $5/M: a 1-hour cache write costs $10/M, a 5-minute one $6.25/M.
+  const workCost = () => summarizeUsage(makeConfig()).find((s) => s.profile === 'work')!.estimatedCostUsd;
+  const oneHourWrite = { cache_creation_input_tokens: 1_000_000, cache_creation: { ephemeral_1h_input_tokens: 1_000_000, ephemeral_5m_input_tokens: 0 } };
+
+  it('prices cache writes kept for an hour at twice the input', () => {
+    writeProfileSession('work', 'session-a', 1000);
+    writeTranscript('-srv-shop', 'session-a', [{ type: 'user', userType: 'external', sessionId: 'session-a', message: { role: 'user', content: 'hi' } }, assistantLine('session-a', 'req-1', oneHourWrite)]);
+
+    expect(workCost()).toBeCloseTo(10, 6);
+  });
+
+  it("prices a helper's 1-hour writes right, also when the scan's notes predate the split", () => {
+    writeProfileSession('work', 'session-a', 1000);
+    writeTranscript('-srv-shop', 'session-a', [{ type: 'queue-operation', sessionId: 'session-a' }, assistantLine('session-a', 'req-1', oneHourWrite)]);
+    expect(workCost()).toBeCloseTo(10, 6);
+
+    const notesPath = join(TEST_DIR, '.aimux', 'usage-index', 'files.json');
+    const notes = JSON.parse(readFileSync(notesPath, 'utf-8'));
+    for (const note of Object.values(notes.files) as any[]) {
+      for (const h of note.bg ?? []) h.usage = h.usage.slice(0, 5);
+    }
+    writeFileSync(notesPath, JSON.stringify({ ...notes, v: 1 }));
+
+    expect(workCost()).toBeCloseTo(10, 6);
+  });
 
   it('counts a transcript that was still empty the first time it was seen', () => {
     writeProfileSession('work', 'session-a', 1000);
