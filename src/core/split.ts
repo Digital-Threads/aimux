@@ -10,6 +10,13 @@ export function keepOpenOnFailure(command: string): string {
   return `sh -c ${posixQuote(script)}`;
 }
 
+/**
+ * A pane's border: its subscription, then what its session is doing (`working`, `your
+ * turn`, `needs your OK`). The mod in the pane sets both as they change — a session
+ * that moves on to another subscription relabels its pane.
+ */
+export const PANE_BORDER = ' #{@aimux_profile}#{?#{@aimux_state}, · #{@aimux_state},} ';
+
 export interface SplitOptions {
   profiles: string[];
   cwd: string;
@@ -60,7 +67,7 @@ export function openSplit(opts: SplitOptions, deps: SplitDeps): void {
       deps.tmux(['set-option', '-p', '-t', pane, '@aimux_profile', profile]);
     }
     deps.tmux(['set-option', '-w', '-t', firstPane, 'pane-border-status', 'top']);
-    deps.tmux(['set-option', '-w', '-t', firstPane, 'pane-border-format', ' #{@aimux_profile} ']);
+    deps.tmux(['set-option', '-w', '-t', firstPane, 'pane-border-format', PANE_BORDER]);
     deps.tmux(['select-pane', '-t', firstPane]);
   } catch (err) {
     // Leave nothing half-built behind: a detached session nobody is attached to, or a
