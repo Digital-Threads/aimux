@@ -168,3 +168,26 @@ describe('cache writes kept for an hour', () => {
     expect(estimateCost(totals({ cacheCreationInputTokens: 1_000_000 }), 'claude-opus-5-5')).toBeCloseTo(5, 9);
   });
 });
+
+describe('the prices the Claude Code mod keeps', () => {
+  // The mod runs inside Claude Code and cannot load aimux's own table, so it keeps its
+  // own copy of the input prices: here the two are held together.
+  it('match these, for every family it lists', async () => {
+    const mod = await import(new URL('../../mod/hooks/prices.ts', import.meta.url).href);
+
+    for (const [prefix, input] of mod.INPUT_PRICE as Array<[string, number]>) {
+      const p = resolvePricing(prefix)!;
+      const ours = prefix === 'claude-haiku-5-5' ? p.longPrompt!.pricing : p;
+      expect([prefix, input]).toEqual([prefix, ours.input]);
+    }
+  });
+
+  it('read a model however Claude Code names it', async () => {
+    const { cacheWritePrice } = await import(new URL('../../mod/hooks/prices.ts', import.meta.url).href);
+
+    expect(cacheWritePrice('claude-opus-5-5[1m]', '1h')).toBe(8);
+    expect(cacheWritePrice('Opus 5.5', '5m')).toBe(5);
+    expect(cacheWritePrice('fable', '1h')).toBe(16);
+    expect(cacheWritePrice('gpt-6.2-sol', '1h')).toBeUndefined();
+  });
+});

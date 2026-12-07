@@ -1,7 +1,8 @@
 import { atom, read, update } from 'claude-code';
-import type { EngineInterface, Register, SessionRateLimit } from 'claude-code';
+import type { EngineInterface, Register, SessionPromptCache, SessionRateLimit } from 'claude-code';
 
 import type { Probe, Usage, View } from '../types';
+import { cacheWritePrice } from './prices';
 
 /**
  * aimux inside Claude Code: every subscription's 5-hour and weekly usage in a band
@@ -28,8 +29,11 @@ const REFRESH_MS = 5 * 60_000;
 /** Where the warning comes, and where a window counts as spent after a refused turn. */
 const WARN_AT = 90;
 const SPENT_AT = 95;
-/** Where the band paints a window red and says when it resets. */
+/** Where the band paints a window red and says when it resets; from here a cold cache
+ *  makes a move worth offering. */
 const NEAR = 80;
+/** Below this in every window a subscription in the spend order has room (aimux's ORDER_ROOM). */
+const ORDER_ROOM = 90;
 const WINDOW_NAME: Record<string, string> = { five_hour: '5-hour', seven_day: 'weekly' };
 
 const pct = (p: number | null) => (p === null ? '–' : String(p));
@@ -41,11 +45,27 @@ const parseTime = (iso: string | undefined) => (iso ? Date.parse(iso) : undefine
 /** The band's colors for a window's use, as `aimux status` paints them. */
 const levelColor = (p: number) => (p >= NEAR ? 'red' : p >= 60 ? 'yellow' : 'green');
 
+/** A subscription's fullest window, or undefined with no figures. */
+function tightestOf(probe: Probe | undefined): number | undefined {
+  const windows = [probe?.status?.fiveHourPct, probe?.status?.weeklyPct].filter((p): p is number => typeof p === 'number');
+
+  return windows.length > 0 && probe?.cli === 'claude' ? Math.max(...windows) : undefined;
+}
+
+/** Whether a claude subscription has room enough to be moved to in the spend order. */
+const hasRoom = (probe: Probe | undefined) => (tightestOf(probe) ?? 100) < ORDER_ROOM;
+
 /**
- * The freest other claude subscription: its tightest window lowest, and lower than
- * this one's (`own`) — moving is only worth it to somewhere with more room left.
+ * Where a move goes: the first subscription in the spend order with room, then the
+ * freest other claude subscription — its tightest window lowest, and lower than this
+ * one's (`own`): moving is only worth it to somewhere with more room left.
  */
 function freest(others: Record<string, Probe>, current: string, own: number): [string, Usage] | undefined {
+  for (const name of spendOrder) {
+    const probe = others[name];
+    if (name !== current && probe?.status && hasRoom(probe) && tightestOf(probe)! < Math.min(own, 100)) return [name, probe.status];
+  }
+
   let best: [string, Usage, number] | undefined;
 
   for (const [name, probe] of Object.entries(others)) {
@@ -168,9 +188,16 @@ let fetchedAt: number | undefined;
 let reading: Promise<boolean> | undefined;
 let offered: string | undefined;
 const warned = new Set<string>();
+/** The order the person spends subscriptions in (`aimux profile order`), from aimux's reading. */
+let spendOrder: string[] = [];
+/** A move offered before anything ran out, drawn under the band until it no longer holds. */
+let early: { to: string; text: string } | undefined;
+/** Whether each subscription in the spend order had room at the last reading. */
+const hadRoom = new Map<string, boolean>();
+let cacheWatch: { cancel(): void } | undefined;
 
 async function snapshot($: EngineInterface): Promise<View | undefined> {
-  return current ? { current, others, live: live ?? null, now: await $.clock.now(), service } : undefined;
+  return current ? { current, others, live: live ?? null, now: await $.clock.now(), service, offer: early?.text ?? null } : undefined;
 }
 
 async function show($: EngineInterface) {
@@ -187,6 +214,7 @@ async function readOthers($: EngineInterface, command: string[]): Promise<boolea
     const reading = JSON.parse(stdout);
     others = reading.profiles;
     service = reading.service ?? null;
+    spendOrder = Array.isArray(reading.spendOrder) ? reading.spendOrder : [];
     return true;
   } catch {
     // aimux unreachable this time: keep the figures we have
@@ -217,7 +245,104 @@ async function refresh($: EngineInterface) {
 
   await fetchOthers($, 240);
   await warnScoped($);
+  await offerMoveBack($);
   await show($);
+}
+
+/** `410K`, `1.2M`. */
+function tokenCount(n: number): string {
+  return n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M` : `${Math.round(n / 1000)}K`;
+}
+
+/**
+ * What a move costs the subscription it goes to: the whole conversation written into a
+ * cache there. Nothing more than staying once this one's cache has gone cold, since
+ * staying writes it again too.
+ */
+async function moveCost($: EngineInterface): Promise<string> {
+  const cache: SessionPromptCache | undefined = (await $.session.usage()).promptCache;
+  if (!cache) return '';
+  if (!cache.isWarm) return 'The prompt cache is cold, so moving costs no more than staying.';
+  if (!cache.recacheTokens) return '';
+
+  const price = cacheWritePrice(await $.session.model(), cache.ttl);
+  const dollars = price === undefined ? '' : ` (about $${((cache.recacheTokens * price) / 1e6).toFixed(2)} at list price)`;
+
+  return `Moving re-reads ${tokenCount(cache.recacheTokens)} tokens there${dollars}.`;
+}
+
+/** Offer a move before anything ran out: under the band, and run by the person's `/exit`. */
+async function offerEarly($: EngineInterface, to: string, why: string): Promise<string> {
+  const cost = await moveCost($);
+  const text = [why, cost, `Run /exit to carry this conversation to ${to}.`].filter(Boolean).join(' ');
+  early = { to, text };
+  await show($);
+
+  return text;
+}
+
+const usageOf = (name: string) => {
+  const status = others[name]?.status;
+  return `5h ${pct(status?.fiveHourPct ?? null)}%, 7d ${pct(status?.weeklyPct ?? null)}%`;
+};
+
+/**
+ * A subscription that comes before this one in the spend order has room again (its
+ * window reset): offer to move back to it, and say so outside the terminal too.
+ */
+async function offerMoveBack($: EngineInterface) {
+  if (!current) return;
+
+  const earlier = spendOrder.slice(0, Math.max(0, spendOrder.indexOf(current)));
+  let back: string | undefined;
+  for (const name of spendOrder) {
+    const room = hasRoom(others[name]);
+    if (earlier.includes(name) && room && hadRoom.get(name) === false) back ??= name;
+    hadRoom.set(name, room);
+  }
+  if (!back || offered) return;
+
+  const text = await offerEarly($, back, `${back} has room again (${usageOf(back)}) and comes before ${current} in your spend order.`);
+  try {
+    await $.ui.notify(text, { title: 'aimux' });
+  } catch {
+    // no channel for notifications here: the band still says it
+  }
+}
+
+/** Where an early move goes: a subscription earlier in the spend order, or with none
+ *  set, the freest. The one the order uses first is never moved off early. */
+function earlyTarget(own: number): string | undefined {
+  if (!current) return undefined;
+
+  const at = spendOrder.indexOf(current);
+  if (at !== -1) return spendOrder.slice(0, at).find((name) => hasRoom(others[name]));
+
+  return freest(others, current, own)?.[0];
+}
+
+/** Wake when the prompt cache would expire, to see whether it did. */
+async function watchCache($: EngineInterface, cache: SessionPromptCache) {
+  cacheWatch?.cancel();
+  cacheWatch = undefined;
+  if (!cache.isWarm || cache.expiresAt === undefined) return;
+
+  const left = cache.expiresAt - (await $.clock.now());
+  cacheWatch = $.clock.after(Math.max(0, left) + 1000, () => void cacheWentCold($));
+}
+
+/** Near the limit with the cache gone cold: a move costs nothing more now, so offer one. */
+async function cacheWentCold($: EngineInterface) {
+  const { promptCache, rateLimits } = await $.session.usage();
+  if (!current || promptCache?.isWarm || offered || early) return;
+
+  const window = rateLimits.filter((w) => w.kind in WINDOW_NAME).sort((a, b) => b.percentUsed - a.percentUsed)[0];
+  if (!window || window.percentUsed < NEAR || window.percentUsed >= 100) return;
+
+  const to = earlyTarget(window.percentUsed);
+  if (!to) return;
+
+  await offerEarly($, to, `${current} is at ${Math.round(window.percentUsed)}% of its ${windowName(window)} window; ${to} has more room (${usageOf(to)}).`);
 }
 
 /** Once per window: this subscription's own week of one model (Fable's) near its end.
@@ -275,7 +400,8 @@ async function offerMove($: EngineInterface, window: SessionRateLimit, now: numb
   const filled = box.text.trim() === '' && (await $.prompt.fill({ text: '/exit' })).isFilled;
   const how = filled ? 'Press Enter' : 'Run /exit';
 
-  notice($, `${head} ${how} to carry this conversation over to ${name} (5h ${pct(usage.fiveHourPct)}%, 7d ${pct(usage.weeklyPct)}%).`, 30_000);
+  const cost = await moveCost($);
+  notice($, `${head} ${how} to carry this conversation over to ${name} (5h ${pct(usage.fiveHourPct)}%, 7d ${pct(usage.weeklyPct)}%).${cost ? ` ${cost}` : ''}`, 30_000);
 }
 
 /**
@@ -303,9 +429,13 @@ async function refusedOverLimit($: EngineInterface) {
   if (tightest && tightest.percentUsed >= SPENT_AT) await spent($, tightest, await $.clock.now());
 }
 
-/** The person ran /exit after the offer: tell aimux, so it moves without asking again. */
+/** The person ran /exit after an offer: tell aimux, so it moves without asking again —
+ *  for an early one, to where it named, with no limit hit to wait for. */
 async function agreeToMove($: EngineInterface) {
-  if (offered && handoff) await $.fs.write(handoff, offered);
+  if (!handoff) return;
+
+  if (offered) await $.fs.write(handoff, offered);
+  else if (early) await $.fs.write(handoff, `${early.to}\nanytime`);
 }
 
 export const register: Register = (on) => {
@@ -365,6 +495,10 @@ export const register: Register = (on) => {
       notice($, warning(current, window, others, own, now), 15_000);
     }
 
+    // A response read the cache again: an early offer made while it was cold is past.
+    if (e.promptCache?.isWarm) early = undefined;
+    if (e.promptCache) await watchCache($, e.promptCache);
+
     await show($);
     $.clock.after(0, () => void refresh($));
     return next(e);
@@ -406,7 +540,7 @@ export const register: Register = (on) => {
     // One Text of colored spans, not a row of boxes: a row squeezes each box on a
     // narrow terminal and wraps them one by one; a single text wraps as a line does.
     return (
-      <Box>
+      <Box flexDirection="column">
         <Text>
           <Text dimColor>aimux  </Text>
           <Text bold>{`▸ ${own.name} `}</Text>
@@ -420,6 +554,7 @@ export const register: Register = (on) => {
           ])}
           {drawn.service && drawn.service.indicator !== 'none' ? <Text color="yellow">{`  │  Anthropic: ${drawn.service.description}`}</Text> : null}
         </Text>
+        {drawn.offer ? <Text color="yellow">{drawn.offer}</Text> : null}
       </Box>
     );
   });

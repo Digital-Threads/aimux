@@ -40,13 +40,24 @@ function launchedByAimux(on: On, answer = ran(JSON.stringify(LIMITS)), draft = '
     runs: [] as (readonly string[])[],
     filled: [] as string[],
     written: [] as [string, string][],
+    notified: [] as string[],
+    /** What aimux answers next; a test changes it to change the reading. */
+    answer,
+    /** What `$.session.usage()` answers beyond the context: a test changes it as the session goes. */
+    usage: { rateLimits: windows } as { rateLimits: SessionRateLimit[]; promptCache?: unknown },
+    model: 'claude-opus-5-5',
   };
 
   mock.env(on, { AIMUX_RUN_PROFILE: 'dt', AIMUX_SELF: '["node","/aimux/dist/cli.js"]', AIMUX_HANDOFF: '/aimux/handoff/1' });
   on('process.run', (_$, e) => {
     seen.runs.push(e.argv);
-    return { value: answer };
+    return { value: seen.answer };
   });
+  on('ui.notify', (_$, e) => {
+    seen.notified.push(e.text);
+    return { value: { isSent: true, channel: 'terminal' } } as never;
+  });
+  on('session.model', () => ({ value: seen.model }));
   on('ui.toast', (_$, e) => {
     seen.toasts.push(e.text);
     seen.toastKeys.push(e.place === 'bar' ? e.key : undefined);
@@ -57,7 +68,7 @@ function launchedByAimux(on: On, answer = ran(JSON.stringify(LIMITS)), draft = '
     seen.filled.push(e.text);
     return { isFilled: true, text: e.text, cursor: e.text.length };
   });
-  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1_000_000 }, rateLimits: windows } }));
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1_000_000 }, ...seen.usage } as never }));
   on('fs.write', (_$, e) => {
     seen.written.push([e.path, e.text]);
     return { value: undefined };
@@ -81,7 +92,12 @@ async function band($: Engine) {
 
 const START = { cwd: '/work', surface: 'terminal', isInteractive: true } as const;
 const EXIT = { command: 'exit', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 200 } } as const;
-const measure = (rateLimits: SessionRateLimit[]) => ({ context: { window: 1_000_000 }, rateLimits, changed: ['rateLimits' as const] });
+const measure = (rateLimits: SessionRateLimit[], promptCache?: unknown) => ({
+  context: { window: 1_000_000 },
+  rateLimits,
+  ...(promptCache ? { promptCache } : {}),
+  changed: ['rateLimits' as const],
+}) as never;
 
 describe('aimux mod', () => {
   test('shows every subscription, this one marked, without holding up the first prompt', async ($, on) => {
@@ -211,6 +227,94 @@ describe('aimux mod', () => {
 
     await $.command.run(EXIT);
     expect(seen.written).toEqual([['/aimux/handoff/1', 'main']]);
+  });
+
+  test('the offer says what moving re-reads there, and about what that costs', async ($, on) => {
+    const clock = mock.clock(on);
+    const seen = launchedByAimux(on);
+    seen.usage.promptCache = { isWarm: true, ttl: '1h', recacheTokens: 410_000 };
+    await $.session.start(START);
+    await clock.settle();
+
+    await $.session.measure(measure([{ kind: 'five_hour', percentUsed: 100, resetsAt: 'r1' }]));
+    expect(seen.toasts.at(-1)).toBe('dt is out of its 5-hour window. Press Enter to carry this conversation over to main (5h 13%, 7d 17%).'
+      + ' Moving re-reads 410K tokens there (about $3.28 at list price).');
+  });
+
+  test('the offer follows the spend order: the first subscription in it with room', async ($, on) => {
+    const clock = mock.clock(on);
+    const ordered = { ...LIMITS, spendOrder: ['dt', 'spare', 'main'], profiles: { ...LIMITS.profiles, spare: { cli: 'claude', status: { fiveHourPct: 40, weeklyPct: 50 } } } };
+    const seen = launchedByAimux(on, ran(JSON.stringify(ordered)));
+    await $.session.start(START);
+    await clock.settle();
+
+    await $.session.measure(measure([{ kind: 'five_hour', percentUsed: 100, resetsAt: 'r1' }]));
+    expect(seen.toasts.at(-1)).toContain('carry this conversation over to spare (5h 40%, 7d 50%)');
+  });
+
+  test('near the limit with the cache gone cold, offers a move that costs nothing more, and /exit moves with no limit hit', async ($, on) => {
+    const now = Date.parse('2026-12-07T10:00:00Z');
+    const clock = mock.clock(on, { now });
+    const seen = launchedByAimux(on);
+    await $.session.start(START);
+    await clock.settle();
+
+    const window = { kind: 'five_hour', percentUsed: 86, resetsAt: 'r1' };
+    seen.usage = { rateLimits: [window], promptCache: { isWarm: true, ttl: '5m', expiresAt: now + 60_000 } };
+    await $.session.measure(measure([window], seen.usage.promptCache));
+    expect((await band($)).text).not.toContain('/exit');
+
+    seen.usage = { rateLimits: [window], promptCache: { isWarm: false, ttl: '5m' } };
+    await clock.advance(61_000);
+    expect((await band($)).text).toContain('dt is at 86% of its 5-hour window; main has more room (5h 13%, 7d 17%).'
+      + ' The prompt cache is cold, so moving costs no more than staying. Run /exit to carry this conversation to main.');
+    // Only a suggestion: the prompt stays the person's.
+    expect(seen.filled).toEqual([]);
+
+    await $.command.run(EXIT);
+    expect(seen.written).toEqual([['/aimux/handoff/1', 'main\nanytime']]);
+  });
+
+  test('a cold cache offers no move off the subscription the spend order uses first', async ($, on) => {
+    const now = Date.parse('2026-12-07T10:00:00Z');
+    const clock = mock.clock(on, { now });
+    const seen = launchedByAimux(on, ran(JSON.stringify({ ...LIMITS, spendOrder: ['dt', 'main'] })));
+    await $.session.start(START);
+    await clock.settle();
+
+    const window = { kind: 'five_hour', percentUsed: 86, resetsAt: 'r1' };
+    await $.session.measure(measure([window], { isWarm: true, ttl: '5m', expiresAt: now + 60_000 }));
+    seen.usage = { rateLimits: [window], promptCache: { isWarm: false, ttl: '5m' } };
+    await clock.advance(61_000);
+
+    expect((await band($)).text).not.toContain('/exit');
+  });
+
+  test('offers to move back, with a notification, once a subscription earlier in the spend order has room again', async ($, on) => {
+    const clock = mock.clock(on);
+    const reading = (mainFive: number, mainWeek: number) => ran(JSON.stringify({
+      ...LIMITS,
+      spendOrder: ['main', 'dt'],
+      profiles: { ...LIMITS.profiles, main: { cli: 'claude', status: { fiveHourPct: mainFive, weeklyPct: mainWeek } } },
+    }));
+    const seen = launchedByAimux(on, reading(100, 40));
+    seen.usage.promptCache = { isWarm: true, ttl: '1h', recacheTokens: 1_200_000 };
+    await $.session.start(START);
+    await clock.settle();
+    expect(seen.notified).toEqual([]);
+
+    seen.answer = reading(3, 41);
+    await clock.advance(5 * 60_000);
+    await $.session.measure(measure([]));
+    await clock.settle();
+
+    const offer = 'main has room again (5h 3%, 7d 41%) and comes before dt in your spend order.'
+      + ' Moving re-reads 1.2M tokens there (about $9.60 at list price). Run /exit to carry this conversation to main.';
+    expect((await band($)).text).toContain(offer);
+    expect(seen.notified).toEqual([offer]);
+
+    await $.command.run(EXIT);
+    expect(seen.written).toEqual([['/aimux/handoff/1', 'main\nanytime']]);
   });
 
   test('leaves a draft alone when the window runs out', async ($, on) => {

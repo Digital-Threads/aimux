@@ -20,6 +20,9 @@ export type View = {
   now: number;
   /** Anthropic's status page from aimux's reading: `indicator` is `none` while all is well. */
   service?: { indicator: string; description: string } | null;
+  /** A move offered before anything ran out (a cold cache, a subscription earlier in the
+   *  spend order with room again), drawn under the band. */
+  offer?: string | null;
 };
 
 declare module 'claude-code' {
