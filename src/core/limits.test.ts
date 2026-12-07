@@ -635,6 +635,14 @@ describe('fetchRateLimits — claude', () => {
   };
   const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 
+  it('says a source that never signed in has no login, and asks the network nothing', async () => {
+    rmSync(join(dir, '.credentials.json'));
+    const asked = serve({ usage: () => json(usage) });
+
+    expect(await fetchRateLimits({ ...profile, is_source: true }, dir)).toEqual({ status: null, error: 'auth', noLogin: true });
+    expect(asked).toEqual([]);
+  });
+
   it('reads the windows from the usage endpoint, without running a model', async () => {
     const asked = serve({ usage: () => json(usage) });
 
@@ -705,7 +713,7 @@ describe('fetchRateLimits — claude', () => {
     const asked = serve({ usage: () => json(usage) });
     const renew = vi.fn(async () => {});
 
-    expect(await fetchRateLimits(profile, dir, { renew })).toEqual({ status: null, error: 'auth' });
+    expect(await fetchRateLimits(profile, dir, { renew })).toEqual({ status: null, error: 'auth', noLogin: true });
     expect(asked).toEqual([]);
     expect(renew).not.toHaveBeenCalled();
   });

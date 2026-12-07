@@ -38,6 +38,9 @@ export interface RateLimitProbe {
   /** The profile logs in with a `claude setup-token` token: one turned away is replaced
    *  with `aimux auth setup-token <name>`, not renewed by a run. */
   setupToken?: true;
+  /** No login is stored at all (a source before its first sign-in): `aimux auth login
+   *  <name>` signs it in, where a run renews nothing. Comes with `error: 'auth'`. */
+  noLogin?: true;
 }
 
 export type ProfileKind = 'oauth' | 'api' | 'none';
@@ -401,7 +404,7 @@ async function fetchClaudeLimits(
   setupToken: string | null = null,
 ): Promise<RateLimitProbe> {
   const token = setupToken ?? readOAuthToken(profilePath, isSource);
-  if (!token) return { status: null, error: 'auth' };
+  if (!token) return { status: null, error: 'auth', noLogin: true };
 
   const auth = {
     authorization: `Bearer ${token}`,

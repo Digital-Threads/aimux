@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.37.1] - 2026-12-07
+
+### Fixed
+- **A profile that was never signed in** (a new `~/.claude` holding only `CLAUDE.md`)
+  no longer reads as a token that expired and that the next run will renew. `aimux
+  status` shows `no login` and how to sign in (`aimux auth login <name>`); so do the
+  band, `/aimux` and the dashboard.
+- **A login past its own end** shows `✗ login ended` in the `AUTH` column of `aimux
+  status` and is not counted as authenticated; the column said `✓ oauth` while the note
+  below said to sign in again. The band says `login ended` for it too.
+- **codex sessions in the dashboard's heaviest sessions** are told apart: codex ids
+  start with the time, so several sessions of one day showed the same short id. They
+  show the end of the id now; the whole id is still on hover.
+
 ## [0.37.0] - 2026-12-07
 
 ### Added

@@ -110,7 +110,7 @@ const LOGIN_NOTICE_MS = 7 * 24 * 60 * 60_000;
 
 /** One subscription: its windows, each named as claude's own status line names them;
  *  one it does not have (codex's 5-hour one) is left out. */
-export type Cell = { name: string; isExpired: boolean; loginEndsAt?: number; setupToken?: boolean; windows: { label: string; pct: number; resetsAt?: number }[] };
+export type Cell = { name: string; isExpired: boolean; loginEndsAt?: number; setupToken?: boolean; noLogin?: boolean; windows: { label: string; pct: number; resetsAt?: number }[] };
 
 /**
  * The session's own subscription first, wherever it sits in the profile list, then
@@ -125,6 +125,7 @@ export function cells(view: View): Cell[] {
     isExpired,
     loginEndsAt: probe?.loginEndsAt,
     ...(probe?.setupToken && { setupToken: true }),
+    ...(probe?.noLogin && { noLogin: true }),
     windows: [
       ...(usage?.fiveHourPct != null ? [{ label: '5h', pct: usage.fiveHourPct, resetsAt: usage.fiveHourResetsAt }] : []),
       ...(usage?.weeklyPct != null ? [{ label: '7d', pct: usage.weeklyPct, resetsAt: usage.weeklyResetsAt }] : []),
@@ -151,6 +152,8 @@ export function table(view: View): string {
     const hasEnded = c.loginEndsAt !== undefined && c.loginEndsAt <= view.now;
     // A setup-token turned away is revoked or past its year: no run renews it.
     if (c.isExpired && c.setupToken) return `${name}  setup-token turned away — replace it: aimux auth setup-token ${c.name}`;
+    // No login stored at all: nothing for a run to renew.
+    if (c.isExpired && c.noLogin) return `${name}  not logged in — sign in: aimux auth login ${c.name}`;
     if (c.isExpired) return hasEnded ? `${name}  login ended — sign in again: aimux auth login ${c.name}` : `${name}  login expired — run: aimux run ${c.name}`;
     if (c.windows.length === 0) return `${name}  no figures right now`;
 
@@ -762,7 +765,10 @@ export const register: Register = (on, options) => {
     if (!own) return next(e);
 
     const usage = (cell: Cell) => {
-      if (cell.isExpired) return [<Text color="yellow">login expired</Text>];
+      if (cell.isExpired) {
+        const hasEnded = cell.loginEndsAt !== undefined && cell.loginEndsAt <= drawn.now;
+        return [<Text color="yellow">{cell.noLogin ? 'not logged in' : hasEnded ? 'login ended' : 'login expired'}</Text>];
+      }
       if (cell.windows.length === 0) return [<Text dimColor>–</Text>];
 
       // A window close to its limit also says when it frees up.

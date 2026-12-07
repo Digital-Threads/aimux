@@ -35,6 +35,6 @@ export function resetCell(probe: RateLimitProbe | undefined): ReactNode {
 export function probeFallback(probe: RateLimitProbe | undefined, loading = false): ReactNode | null {
   if (probe === undefined) return <Text dimColor>{loading ? '…' : '—'}</Text>;
   if (probe.status) return null;
-  if (probe.error === 'auth') return <Text color="yellow">login?</Text>;
+  if (probe.error === 'auth') return <Text color="yellow">{probe.noLogin ? 'no login' : 'login?'}</Text>;
   return <Text dimColor>—</Text>;
 }

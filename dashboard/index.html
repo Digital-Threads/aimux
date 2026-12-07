@@ -445,7 +445,7 @@ const LANGS = {
       runsOut: (who, win, at, before) => ['At this pace ', who, ` runs out ${at}, ${before} before its ${win} window resets. `],
       course: (who, win, pct) => [who, ` is on course for about ${pct}% of its ${win} window by the reset. `],
       level: (who, win, pct) => [who, `'s ${win} window is at ${pct}%. `],
-      login: (who, n) => [who, n > 1 ? ' need a new login. ' : ' needs a new login. '],
+      login: (who, n) => [who, n > 1 ? ' need a login. ' : ' needs a login. '],
     },
     mostRoom: 'Most room',
     closest: 'Closest to a limit',
@@ -465,6 +465,7 @@ const LANGS = {
     tickTitle: (pct) => `${pct}% of the window's time has passed`,
     meterLabel: (win) => `${win} window used`,
     problem: {
+      noLogin: 'Not signed in yet. Sign in with:',
       login: 'Login expired. Sign in again with:',
       ended: 'This login has ended and no renewal brings it back. Sign in again with:',
       endsSoon: (when) => `This login ends ${when}. Sign in again before then with:`,
@@ -573,7 +574,7 @@ const LANGS = {
       runsOut: (who, win, at, before) => ['В таком темпе ', `${win} окно `, who, ` кончится ${at} — за ${before} до сброса. `],
       course: (who, win, pct, key) => [who, ` идёт примерно к ${pct}% ${LANGS.ru.windowsOf[key]} окна к моменту сброса. `],
       level: (who, win, pct) => [who, `: ${win} окно заполнено на ${pct}%. `],
-      login: (who) => ['Нужен повторный вход: ', who, '. '],
+      login: (who) => ['Нужен вход: ', who, '. '],
     },
     mostRoom: 'Больше всего места',
     closest: 'Ближе всех к лимиту',
@@ -593,6 +594,7 @@ const LANGS = {
     tickTitle: (pct) => `Прошло ${pct}% времени окна`,
     meterLabel: (win) => `${win}: занято`,
     problem: {
+      noLogin: 'Вход ещё не выполнен. Войди командой:',
       login: 'Вход истёк. Войди заново командой:',
       ended: 'Срок этого входа закончился, продлением его не вернуть. Войди заново командой:',
       endsSoon: (when) => `Срок этого входа закончится ${when}. Войди заново до этого командой:`,
@@ -900,6 +902,7 @@ function subscriptionCard(p, now, n) {
   const [problem, fix] =
     hasEnded ? [L.problem.ended, `aimux auth login ${p.name}`]
     : p.error === 'auth' && p.setupToken ? [L.problem.token, `aimux auth setup-token ${p.name}`]
+    : p.error === 'auth' && p.noLogin ? [L.problem.noLogin, `aimux auth login ${p.name}`]
     : p.error === 'auth' ? [L.problem.login, `aimux run ${p.name}`]
     : p.error === 'unavailable' ? [L.problem.unavailable]
     : !p.fiveHour && !p.weekly ? [L.problem.noLimits]
@@ -1225,6 +1228,10 @@ function barList(host, rows, nameOf, fullName) {
   }));
 }
 
+/** A session's id cut short. codex's ids begin with the time they were made, so the
+ *  sessions of one day share their start: those are told apart by their end. */
+const shortId = (id) => (/^[0-9a-f]{8}-[0-9a-f]{4}-7/i.test(id) ? id.slice(-8) : id.slice(0, 8));
+
 /** A long name keeps both its ends: the end is what tells one project or model from the next. */
 const mid = (text, max = 34) => (text.length > max ? `${text.slice(0, Math.floor(max / 2) - 1)}…${text.slice(-Math.ceil(max / 2))}` : text);
 const shortPath = (path) => mid(path.split('/').filter(Boolean).slice(-2).join('/') || path);
@@ -1255,7 +1262,7 @@ function renderLists() {
   $('sessions').replaceChildren(el('table', {},
     el('thead', {}, el('tr', {}, ...L.sessionHeads.map((h, i) => el('th', { text: h, class: i < 3 && 'text' })))),
     el('tbody', {}, ...rows.map((r) => el('tr', {},
-      el('td', { title: r.sessionId }, el('code', { text: r.sessionId.slice(0, 8) })),
+      el('td', { title: r.sessionId }, el('code', { text: shortId(r.sessionId) })),
       el('td', { class: 'text' }, el('span', { class: 'dot', style: `background:${colorOf(r.profile)}` }), r.profile),
       el('td', { class: 'text', text: shortPath(r.project), title: r.project }),
       el('td', { text: whole(r.requests) }),

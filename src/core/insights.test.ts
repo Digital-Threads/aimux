@@ -165,6 +165,15 @@ describe('limits history and insight', () => {
     expect(profiles.find((p) => p.name === 'cx')).not.toHaveProperty('setupToken');
   });
 
+  it('says which subscription has no login at all', () => {
+    const reading = snapshot(NOW, 10, 20);
+    reading.profiles.dt = { ...reading.profiles.dt, status: null, error: 'auth', noLogin: true };
+
+    const profiles = limitsInsight(reading, NOW).profiles;
+    expect(profiles.find((p) => p.name === 'dt')).toMatchObject({ error: 'auth', noLogin: true });
+    expect(profiles.find((p) => p.name === 'cx')).not.toHaveProperty('noLogin');
+  });
+
   it("names Anthropic's status only when something is wrong", () => {
     const quiet = { ...snapshot(NOW, 10, 20), service: { indicator: 'none', description: 'All Systems Operational' } };
     const loud = { ...snapshot(NOW, 10, 20), service: { indicator: 'major', description: 'Partial System Outage' } };

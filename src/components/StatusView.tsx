@@ -30,6 +30,7 @@ interface Props {
 
 type AuthStatus =
   | { kind: 'oauth'; active: boolean }
+  | { kind: 'ended' }
   | { kind: 'token' }
   | { kind: 'api'; varCount: number }
   | { kind: 'none' };
@@ -93,6 +94,7 @@ function capCount(n: number): string {
 function authText(auth: AuthStatus): string {
   if (auth.kind === 'api') return `✓ api (${auth.varCount} vars)`;
   if (auth.kind === 'token') return '✓ token';
+  if (auth.kind === 'ended') return '✗ login ended';
   return isAuthenticated(auth) ? '✓ oauth' : '✗ no auth';
 }
 
@@ -137,7 +139,13 @@ function safeGetSharedElements(config: AimuxConfig): string[] {
 
 export function StatusView({ config, limits, footer, service, watchAt }: Props) {
   const profiles = Object.entries(config.profiles);
-  const authStatuses = new Map(profiles.map(([name, profile]) => [name, checkAuth(profile)]));
+  // A login past its own end is told apart: the CLI can't renew that one on its next
+  // run, only `aimux auth login` brings it back. Its credentials file is still there.
+  const ends = loginEnds(limits ?? []);
+  const authStatuses = new Map(profiles.map(([name, profile]): [string, AuthStatus] => [
+    name,
+    ends.ended.includes(name) ? { kind: 'ended' } : checkAuth(profile),
+  ]));
   // Memoized on config: each entry reads a settings.json synchronously, so we
   // avoid re-reading every profile's file on every Ink re-render (resize/keypress).
   const autoModes = useMemo(
@@ -153,11 +161,10 @@ export function StatusView({ config, limits, footer, service, watchAt }: Props) 
   const envActive = process.env.AIMUX_PROFILE;
   const activeProfile = envActive && config.profiles[envActive] ? envActive : undefined;
   // Profiles whose stored token the provider rejected. Worth naming explicitly:
-  // "login?" in a cell says something is wrong but not what to do about it.
-  // A login past its own end is told apart: the CLI can't renew that one on its next
-  // run, only `aimux auth login` brings it back.
-  const ends = loginEnds(limits ?? []);
-  const turnedAway = limits ? [...limits].filter(([name, probe]) => probe.error === 'auth' && !ends.ended.includes(name)) : [];
+  // "login?" in a cell says something is wrong but not what to do about it. One with
+  // no login at all has nothing to renew: it is signed in.
+  const noLogin = limits ? [...limits].filter(([, probe]) => probe.error === 'auth' && probe.noLogin).map(([name]) => name) : [];
+  const turnedAway = limits ? [...limits].filter(([name, probe]) => probe.error === 'auth' && !probe.noLogin && !ends.ended.includes(name)) : [];
   const staleAuth = turnedAway.filter(([, probe]) => !probe.setupToken).map(([name]) => name);
   // A setup-token has nothing to renew: one turned away was revoked or ran out.
   const staleToken = turnedAway.filter(([, probe]) => probe.setupToken).map(([name]) => name);
@@ -293,6 +300,15 @@ export function StatusView({ config, limits, footer, service, watchAt }: Props) 
             <>
               <Text> </Text>
               <Text dimColor>{footer}</Text>
+            </>
+          ) : null}
+
+          {noLogin.length > 0 ? (
+            <>
+              <Text> </Text>
+              <Text color="yellow">
+                not logged in: {noLogin.join(', ')} — sign in: `aimux auth login {noLogin[0]}`.
+              </Text>
             </>
           ) : null}
 

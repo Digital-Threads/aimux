@@ -85,6 +85,8 @@ export interface ProfileInsight {
   loginEndsAt?: number;
   /** Logs in with a `claude setup-token` token: a lapsed one is made anew, not renewed. */
   setupToken?: true;
+  /** Has no login stored at all: it is signed in, not renewed. */
+  noLogin?: true;
   /** The worse of its windows; `unknown` when there are no figures to judge. */
   verdict: Verdict | 'unknown';
 }
@@ -123,6 +125,7 @@ export function limitsInsight(snapshot: LimitsSnapshot, now: number = Date.now()
     return {
       name, cli: probe.cli, error: probe.error, fiveHour, weekly, scoped, loginEndsAt: probe.loginEndsAt, verdict,
       ...(probe.setupToken && { setupToken: true as const }),
+      ...(probe.noLogin && { noLogin: true as const }),
     };
   });
 

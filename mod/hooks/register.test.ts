@@ -104,6 +104,21 @@ const measure = (rateLimits: SessionRateLimit[], promptCache?: unknown) => ({
 }) as never;
 
 describe('aimux mod', () => {
+  test('says in the band which subscription has no login, whose login ended and whose lapsed', async ($, on) => {
+    const clock = mock.clock(on, { now: HOUR });
+    launchedByAimux(on, ran(JSON.stringify({ fetchedAt: 0, profiles: {
+      dt: LIMITS.profiles.dt,
+      fresh: { cli: 'claude', status: null, error: 'auth', noLogin: true },
+      gone: { cli: 'claude', status: null, error: 'auth', loginEndsAt: 0 },
+      old: { cli: 'claude', status: null, error: 'auth' },
+    } })));
+    await $.session.start(START);
+    await clock.settle();
+
+    const { text } = await band($);
+    expect(text).toContain('fresh not logged in · gone login ended · old login expired');
+  });
+
   test('shows every subscription, this one marked, without holding up the first prompt', async ($, on) => {
     const clock = mock.clock(on);
     const seen = launchedByAimux(on);
@@ -484,6 +499,19 @@ describe('aimux mod', () => {
       '▸ main  5h 13% · 7d 17% · login ends in 2d 23h  ← this session',
       '  gone  login ended — sign in again: aimux auth login gone',
       '  far   5h 1% · 7d 2%',
+    ].join('\n'));
+  });
+
+  test('says a subscription with no login at all is signed in, not run', () => {
+    const others = {
+      main: { cli: 'claude', status: { fiveHourPct: 13, weeklyPct: 17 } },
+      new: { cli: 'claude', status: null, error: 'auth', noLogin: true },
+    };
+
+    expect(table({ current: 'main', others, live: null, now: HOUR })).toBe([
+      'How much of each subscription is used',
+      '▸ main  5h 13% · 7d 17%  ← this session',
+      '  new   not logged in — sign in: aimux auth login new',
     ].join('\n'));
   });
 
