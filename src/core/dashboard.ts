@@ -19,11 +19,13 @@ export type UsageWindow = UsageReport & { since: string; hourly: boolean; comput
 export interface AimuxData {
   /** Every subscription's windows judged by pace, and the profiles in the order the config lists them. */
   limits(fresh?: boolean): Promise<LimitsInsight & { order: string[] }>;
-  usage(since: string): Promise<UsageWindow>;
+  usage(since: string, options?: { profile?: string; chartDetails?: boolean }): Promise<UsageWindow>;
   history(hours: number): LimitsReading[];
 }
 
-const SINCE = /^(all|\d{1,4}[hdw])$/;
+function validatePeriod(since: string): void {
+  if (!/^(all|\d{1,4}(?:\.\d+)?[hdw])$/.test(since)) throw new Error(`since takes 'all' or a duration like 24h, 7d, 4w, not '${since}'`);
+}
 const USAGE_TTL_MS = 60_000;
 const HISTORY_POINTS = 300;
 
@@ -63,8 +65,9 @@ export function liveData(scan: (args: string[]) => Promise<string> = scanInChild
       return { ...insight, order: Object.keys(config.profiles) };
     },
 
-    async usage(since) {
-      if (!SINCE.test(since)) throw new Error(`since takes 'all' or a duration like 24h, 7d, 4w, not '${since}'`);
+    async usage(since, { profile, chartDetails = false } = {}) {
+      validatePeriod(since);
+      const key = JSON.stringify([since, profile, chartDetails]);
 
       // What has gone stale is forgotten first, so the windows something keeps asking
       // for cannot pile up: the map holds the scans running and the last minute's answers.
@@ -72,7 +75,7 @@ export function liveData(scan: (args: string[]) => Promise<string> = scanInChild
         if (each.at !== undefined && Date.now() - each.at >= USAGE_TTL_MS) scans.delete(window);
       }
 
-      const hit = scans.get(since);
+      const hit = scans.get(key);
       if (hit) return hit.value;
 
       // Each window asked for is a process reading the transcripts: a few at once at most,
@@ -83,14 +86,16 @@ export function liveData(scan: (args: string[]) => Promise<string> = scanInChild
       // Up to two days is drawn by the hour; a day at a time would be two columns.
       const hourly = since !== 'all' && Date.now() - parseSinceDuration(since) <= 48 * 3_600_000;
       const args = ['usage', '--json', ...(since === 'all' ? ['--all'] : ['--since', since]), ...(hourly ? ['--hourly'] : [])];
+      if (profile) args.push(`--profile=${profile}`);
+      if (chartDetails) args.push('--chart-details');
       const value = scan(args).then((out): UsageWindow => ({ ...JSON.parse(out), hourly, computedAt: Date.now() }));
 
       // Kept while it runs: a second reader of the window waits for the same scan.
       const entry: { at?: number; value: Promise<UsageWindow> } = { value };
-      scans.set(since, entry);
+      scans.set(key, entry);
       value.then(
         () => { entry.at = Date.now(); },
-        () => { if (scans.get(since) === entry) scans.delete(since); },
+        () => { if (scans.get(key) === entry) scans.delete(key); },
       );
       return value;
     },
@@ -204,7 +209,7 @@ async function answer(req: IncomingMessage, res: ServerResponse, data: AimuxData
       case '/api/limits':
         return json(200, await data.limits(url.searchParams.has('fresh')));
       case '/api/usage':
-        return json(200, await data.usage(url.searchParams.get('since') ?? '7d'));
+        return json(200, await data.usage(url.searchParams.get('since') ?? '7d', { profile: url.searchParams.get('profile') || undefined, chartDetails: true }));
       case '/api/history':
         return json(200, data.history(Number(url.searchParams.get('hours')) || 168));
       default:
@@ -232,7 +237,14 @@ export interface Dashboard {
  * this gives out, on this machine only. Without a `port` it takes the usual one, or any
  * free one when that is taken (a dashboard already open).
  */
-export async function startDashboard(options: { port?: number; data?: AimuxData } = {}): Promise<Dashboard> {
+export async function startDashboard(options: { port?: number; data?: AimuxData; report?: { since: string; profile?: string } } = {}): Promise<Dashboard> {
+  const query = new URLSearchParams();
+  if (options.report) {
+    validatePeriod(options.report.since);
+    query.set('since', options.report.since);
+    if (options.report.profile) query.set('profile', options.report.profile);
+  }
+  const reportHash = options.report ? '#usage?' + query.toString() : '';
   const data = options.data ?? liveData();
   const door: Door = { key: secret(), printed: secret(), once: new Map() };
   let port = 0;
@@ -255,14 +267,14 @@ export async function startDashboard(options: { port?: number; data?: AimuxData 
   }
 
   return {
-    url: `http://localhost:${port}/?t=${door.printed}`,
+    url: `http://localhost:${port}/?t=${door.printed}${reportHash}`,
     launchFile() {
       const dir = join(getAimuxDir(), 'run');
       mkdirSync(dir, { recursive: true, mode: 0o700 });
 
       const file = join(dir, `dashboard-${port}.html`);
       const ticket = secret();
-      const to = `http://localhost:${port}/?t=${ticket}`;
+      const to = `http://localhost:${port}/?t=${ticket}${reportHash}`.replaceAll('&', '&amp;');
       // Made anew, never written into a file that is already there with other rights.
       rmSync(file, { force: true });
       writeFileSync(

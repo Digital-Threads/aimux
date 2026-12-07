@@ -229,6 +229,20 @@ describe('liveData.usage', () => {
     ]);
   });
 
+  it('caches chart and CLI results separately for each selected profile', async () => {
+    const calls: string[][] = [];
+    const data = liveData(scanOf(calls));
+    await data.usage('7d');
+    await data.usage('7d', { profile: 'work', chartDetails: true });
+    await data.usage('7d', { profile: 'work', chartDetails: true });
+    await data.usage('7d', { profile: 'main', chartDetails: true });
+    expect(calls).toEqual([
+      ['usage', '--json', '--since', '7d'],
+      ['usage', '--json', '--since', '7d', '--profile=work', '--chart-details'],
+      ['usage', '--json', '--since', '7d', '--profile=main', '--chart-details'],
+    ]);
+  });
+
   it('answers two readers of the same window from one scan', async () => {
     const calls: string[][] = [];
     const data = liveData(scanOf(calls));

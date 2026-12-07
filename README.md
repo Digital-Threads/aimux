@@ -121,6 +121,7 @@ aimux run --auto        # launch whichever subscription has the most headroom le
 aimux status            # dashboard
 aimux usage             # token usage by profile for the last 7 days
 aimux usage --all       # all known transcript usage
+aimux usage --profile work --since 7d --web  # inspect work's week in the browser
 aimux memory            # Claude's auto-memory for this folder: notes saved twice, notes MEMORY.md misses
 aimux memory export     # copy those notes into the repo (.claude/memory), never overwriting one you changed
 
@@ -171,7 +172,7 @@ aimux split work client  # just these two
 ```
 
 Each pane runs a full `aimux run <profile>`, labelled with its profile on the pane
-border; a pane whose run fails stays open with its error. Closing the window ends the
+border. The label follows the active subscription when a conversation moves. With the Claude Code mod active, the border also shows `working`, `idle`, `your turn` or `needs your OK` from Claude's session events. A pane whose run fails stays open with its error. Closing the window ends the
 panes, as in any terminal — the conversations are saved, and `aimux run <profile>
 --resume` picks one up again. Inside tmux it opens a new window instead of nesting
 tmux, and that window is yours to keep or close. Needs tmux (`sudo apt install tmux`,
@@ -253,6 +254,12 @@ reads — and asks each provider for the limits the way `aimux status` does. `--
 estimates, what the same tokens would cost through the API: good for comparing
 subscriptions, not what a subscription bills.
 
+For a usage report scoped to a profile and period, run `aimux usage --profile work --since 7d --web`.
+It opens directly on usage and reads local transcripts. Use `--all` for all time or
+`--web --no-open` to print the address. Select a chart column (or use the arrows and
+Enter) to inspect its models, projects and heaviest sessions. **Show whole period**
+restores the complete breakdown.
+
 ### The same figures for an AI client (`aimux mcp`)
 
 `aimux mcp` is a read-only MCP server over stdio. It has three tools: `aimux_limits`
@@ -269,7 +276,7 @@ claude mcp add aimux -- aimux mcp
 |---------|-------------|
 | `aimux init` | Auto-detect Claude dirs, create config, migrate profiles |
 | `aimux init --source <path>` | Initialize with explicit source directory |
-| `aimux status` | TUI dashboard — profiles, auth, live 5h/7d limit usage and reset times (claude + codex), auto-mode rules when any are set, symlink health. `--watch [s]` keeps it on screen and re-reads the limits; `--json` prints them for scripts; `--max-age <s>` reuses a reading that recent |
+| `aimux status` | TUI dashboard — profiles, auth, live 5h/7d limit usage and reset times (claude + codex), auto-mode rules when any are set, symlink health. `--watch [s]` keeps it on screen, re-reads the limits and shows the forecast for each reported window; `--json` prints them for scripts; `--max-age <s>` reuses a reading that recent |
 | `aimux status --no-limits` | Same dashboard without the rate-limit probe (offline / faster) |
 | `aimux usage` | Show token usage by profile (Claude transcripts + codex rollouts), including sessions started outside aimux. A `└ background` line under a profile is the part its subagents and plugins' own claude runs spent |
 | `aimux usage --profile work --since 24h` | Show usage for one profile over a recent window. `--json` prints the full report: per profile, day, model, project and the heaviest sessions |

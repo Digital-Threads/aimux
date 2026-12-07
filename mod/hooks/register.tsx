@@ -173,7 +173,7 @@ let pane: string | undefined;
 let paneState: string | undefined;
 
 /** What a session's state reads as on its pane's border. */
-const STATE_WORDS: Record<string, string> = { busy: 'working', waiting: 'your turn', idle: 'your turn' };
+const STATE_WORDS: Record<string, string> = { busy: 'working', waiting: 'your turn', idle: 'idle' };
 
 /** Set one of this pane's labels; a tmux that is gone changes nothing. */
 async function label($: EngineInterface, option: string, value: string) {
@@ -335,9 +335,9 @@ export const register: Register = (on) => {
     if (aimux) {
       await $.command.register({ name: 'aimux', description: 'How much of every subscription is used, and when each resets' });
 
-      // In a pane of `aimux split`: the border names the subscription, a moved session's new one too.
-      pane = await $.env.get('TMUX_PANE');
-      if (current) await label($, '@aimux_profile', current);
+      const managed = await $.env.get('AIMUX_SPLIT_PANE');
+      pane = managed && managed === await $.env.get('TMUX_PANE') ? managed : undefined;
+      paneState = undefined;
 
       // On a timer, not awaited: the first prompt must not wait on a network probe.
       $.clock.after(0, () => void refresh($));
@@ -392,8 +392,8 @@ export const register: Register = (on) => {
   });
 
   on('session.state', async ($, e, next) => {
-    const state = e.status === 'waiting' && e.waitingFor === 'permission prompt' ? 'needs your OK' : STATE_WORDS[e.status];
-    if (pane && state && state !== paneState) {
+    const state = e.status === 'waiting' && e.waitingFor === 'permission prompt' ? 'needs your OK' : STATE_WORDS[e.status] ?? '';
+    if (pane && state !== paneState) {
       paneState = state;
       await label($, '@aimux_state', state);
     }

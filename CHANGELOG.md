@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- `aimux usage --web` opens the selected profile and period in a local browser report. Select a chart column to see which models, projects and sessions contributed to it.
+- `aimux status --watch` shows the estimated pace of the 5-hour and weekly windows using the same readings as the table.
+- `aimux split` updates each pane's subscription on handoff and shows confirmed Claude Code activity, input and permission states when the mod is active.
+
 ## [0.36.1] - 2026-12-05
 
 ### Changed

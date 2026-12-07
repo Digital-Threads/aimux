@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -438,6 +438,25 @@ describe('usageReport', () => {
     expect(work).toMatchObject({ sessions: 1, requests: 3, outputTokens: 600, models: ['claude-opus-4-7', 'claude-haiku-4-5'] });
     expect(report.profiles.find((p) => p.profile === 'unknown')).toMatchObject({ requests: 1, outputTokens: 50 });
     expect(JSON.parse(JSON.stringify(report))).toEqual(report);
+  });
+
+  it('ranks each chart column before truncating the whole period and keeps the requested profile', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at(15, 12)));
+    try {
+      writeProfileSessions('work', [{ sessionId: 'big', modified: 1000 }, { sessionId: 'quiet', modified: 1001 }]);
+      writeTranscript('shop', 'big', [line('big', 'r1', at(13, 9), '/shop', 'opus', 9999)]);
+      writeTranscript('docs', 'quiet', [line('quiet', 'r2', at(14, 9), '/docs', 'opus', 50)]);
+      writeTranscript('other', 'foreign', [line('foreign', 'r3', at(14, 10), '/other', 'opus', 999)]);
+      const options = { profile: 'work', top: 1 };
+      const report = usageReport(makeConfig(), { ...options, chartDetails: true });
+      expect(report.chart?.unit).toBe('day');
+      expect(report.sessions.map((r) => r.sessionId)).toEqual(['big']);
+      expect(report.chart?.details['2026-05-14'].sessions.map((r) => r.sessionId)).toEqual(['quiet']);
+      expect(report.chart?.details['2026-05-14'].projects.map((r) => r.project)).toEqual(['/docs']);
+      expect(usageReport(makeConfig(), options)).not.toHaveProperty('chart');
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('spreads the spend over the days it happened on, per profile', () => {

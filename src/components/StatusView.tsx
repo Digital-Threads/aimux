@@ -1,5 +1,5 @@
 import { Box, Text, useStdout } from 'ink';
-import { useMemo, type ReactNode } from 'react';
+import { Fragment, useMemo, type ReactNode } from 'react';
 import stringWidth from 'string-width';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,7 +10,8 @@ import { baseEnvFor, loadProfileEnv, profileSetupToken } from '../core/run.js';
 import { readProfileAutoMode, type AutoModeStatus } from '../core/autoMode.js';
 import { getSharedElements, checkAllProfiles } from '../core/symlinks.js';
 import { adapterFor } from '../core/adapters/index.js';
-import { loginEnds, type RateLimitProbe, type ServiceStatus } from '../core/limits.js';
+import { subscriptionWindows, type WindowPace } from '../core/insights.js';
+import { formatResetAt, loginEnds, type RateLimitProbe, type ServiceStatus } from '../core/limits.js';
 import { windowPct, probeFallback, resetCell } from './rateLimitCell.js';
 
 interface Props {
@@ -22,6 +23,7 @@ interface Props {
   limits?: Map<string, RateLimitProbe>;
   /** A dim line under the table — `status --watch` says when it last read and how often. */
   footer?: string;
+  watchAt?: number;
   /** Anthropic's status page, read with the limits. */
   service?: ServiceStatus | null;
 }
@@ -97,6 +99,13 @@ function authText(auth: AuthStatus): string {
 /** A login's end with its day always: an hour alone would read as today's. */
 const whenEnds = (at: number) => new Date(at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 
+function forecast(window: WindowPace, now: number): string {
+  if (window.verdict === 'spent') return 'limit reached';
+  if (window.runsOutAt !== null) return `may run out around ${formatResetAt(window.runsOutAt, now)}`;
+  if (window.projectedPct === null) return 'no forecast yet';
+  return window.verdict === 'tight' ? 'close to limit by reset' : 'on track until reset';
+}
+
 function autoModeText(mode: AutoModeStatus): string {
   return mode.configured ? `✓${capCount(mode.allowCount)} ✗${capCount(mode.softDenyCount)}` : '—';
 }
@@ -126,7 +135,7 @@ function safeGetSharedElements(config: AimuxConfig): string[] {
   }
 }
 
-export function StatusView({ config, limits, footer, service }: Props) {
+export function StatusView({ config, limits, footer, service, watchAt }: Props) {
   const profiles = Object.entries(config.profiles);
   const authStatuses = new Map(profiles.map(([name, profile]) => [name, checkAuth(profile)]));
   // Memoized on config: each entry reads a settings.json synchronously, so we
@@ -240,34 +249,43 @@ export function StatusView({ config, limits, footer, service }: Props) {
                   : 'yellow';
 
             const isActive = name === activeProfile;
+            const reading = limits?.get(name)?.status;
+            const pace = watchAt !== undefined && reading ? subscriptionWindows(reading, watchAt) : undefined;
+            const forecastLine = pace && watchAt !== undefined ? [
+              pace.fiveHour && `5h ${forecast(pace.fiveHour, watchAt)}`,
+              pace.weekly && `7d ${forecast(pace.weekly, watchAt)}`,
+            ].filter(Boolean).join(' · ') : '';
             return (
-              <Box key={name} gap={GAP}>
-                <Box width={widths.name}>
-                  <Text color={isActive ? 'green' : isSource ? 'yellow' : 'white'} bold={isActive} wrap="truncate-end">
-                    {isActive ? '▸ ' : '  '}{name}
-                  </Text>
-                </Box>
-                <Box width={widths.auth}>
-                  <Text color={auth.kind === 'api' ? 'cyan' : authed ? 'green' : 'red'} wrap="truncate-end">{authText(auth)}</Text>
-                </Box>
-                <Box width={widths.model}>
-                  <Text dimColor wrap="truncate-end">{profile.model ?? 'default'}</Text>
-                </Box>
-                {showAutoMode ? (
-                  <Box width={widths.autoMode}>
-                    <Text color={autoMode.configured ? 'cyan' : undefined} dimColor={!autoMode.configured} wrap="truncate-end">
-                      {autoModeText(autoMode)}
+              <Fragment key={name}>
+                <Box gap={GAP}>
+                  <Box width={widths.name}>
+                    <Text color={isActive ? 'green' : isSource ? 'yellow' : 'white'} bold={isActive} wrap="truncate-end">
+                      {isActive ? '▸ ' : '  '}{name}
                     </Text>
                   </Box>
-                ) : null}
-                <Box width={widths.shared}>
-                  <Text color={sharedColor} wrap="truncate-end">
-                    {sharedStatus}
-                  </Text>
+                  <Box width={widths.auth}>
+                    <Text color={auth.kind === 'api' ? 'cyan' : authed ? 'green' : 'red'} wrap="truncate-end">{authText(auth)}</Text>
+                  </Box>
+                  <Box width={widths.model}>
+                    <Text dimColor wrap="truncate-end">{profile.model ?? 'default'}</Text>
+                  </Box>
+                  {showAutoMode ? (
+                    <Box width={widths.autoMode}>
+                      <Text color={autoMode.configured ? 'cyan' : undefined} dimColor={!autoMode.configured} wrap="truncate-end">
+                        {autoModeText(autoMode)}
+                      </Text>
+                    </Box>
+                  ) : null}
+                  <Box width={widths.shared}>
+                    <Text color={sharedColor} wrap="truncate-end">
+                      {sharedStatus}
+                    </Text>
+                  </Box>
+                  {limits ? <Box width={widths.used} flexShrink={0}>{limitCell(limits.get(name))}</Box> : null}
+                  {showResets ? <Box width={widths.resets}>{resetCell(limits?.get(name))}</Box> : null}
                 </Box>
-                {limits ? <Box width={widths.used} flexShrink={0}>{limitCell(limits.get(name))}</Box> : null}
-                {showResets ? <Box width={widths.resets}>{resetCell(limits?.get(name))}</Box> : null}
-              </Box>
+                {forecastLine && <Text dimColor>{`  ${forecastLine}`}</Text>}
+              </Fragment>
             );
           })}
 

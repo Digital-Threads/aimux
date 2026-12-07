@@ -214,28 +214,29 @@ describe('aimux mod', () => {
     expect(seen.written).toEqual([['/aimux/handoff/1', 'main']]);
   });
 
-  test('in an aimux split pane, labels the pane with its subscription and what the session is doing', async ($, on) => {
+  test('in an aimux split pane, labels confirmed working, waiting, permission and idle states', async ($, on) => {
     const clock = mock.clock(on);
-    const seen = launchedByAimux(on, undefined, '', [], { TMUX_PANE: '%3' });
+    const seen = launchedByAimux(on, undefined, '', [], { TMUX_PANE: '%3', AIMUX_SPLIT_PANE: '%3' });
     await $.session.start(START);
     await clock.settle();
 
     await $.session.state({ status: 'busy' });
     await $.session.state({ status: 'busy' });
+    await $.session.state({ status: 'waiting' });
     await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' });
     await $.session.state({ status: 'idle' });
 
     expect(seen.runs.filter((argv) => argv[0] === 'tmux')).toEqual([
-      ['tmux', 'set-option', '-p', '-t', '%3', '@aimux_profile', 'dt'],
       ['tmux', 'set-option', '-p', '-t', '%3', '@aimux_state', 'working'],
-      ['tmux', 'set-option', '-p', '-t', '%3', '@aimux_state', 'needs your OK'],
       ['tmux', 'set-option', '-p', '-t', '%3', '@aimux_state', 'your turn'],
+      ['tmux', 'set-option', '-p', '-t', '%3', '@aimux_state', 'needs your OK'],
+      ['tmux', 'set-option', '-p', '-t', '%3', '@aimux_state', 'idle'],
     ]);
   });
 
-  test('outside tmux, starts no tmux', async ($, on) => {
+  test('leaves ordinary tmux panes alone', async ($, on) => {
     const clock = mock.clock(on);
-    const seen = launchedByAimux(on);
+    const seen = launchedByAimux(on, undefined, '', [], { TMUX_PANE: '%9' });
     await $.session.start(START);
     await clock.settle();
     await $.session.state({ status: 'busy' });

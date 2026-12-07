@@ -488,20 +488,26 @@ export interface UsageSlice extends UsageTotals {
   requests: number;
 }
 
-/**
- * Where the tokens went, from one scan of the transcripts — everything a dashboard draws
- * and nothing that does not survive JSON: who spent (per profile), when (per day and
- * profile), on which model, in which project, and the heaviest sessions.
- */
-export interface UsageReport {
+/** Models, projects and sessions ranked within one period. */
+export interface UsageBreakdown {
+  models: Array<UsageSlice & { model: string }>;
+  projects: Array<UsageSlice & { project: string }>;
+  sessions: Array<UsageSlice & { sessionId: string; profile: string; project: string }>;
+}
+
+/** Usage by profile, time, model, project and session, from one scan of the transcripts. */
+export interface UsageReport extends UsageBreakdown {
   /** Each profile's whole spend; `background` is the part background helpers spent. */
   profiles: Array<UsageSlice & { profile: string; sessions: number; models: string[]; background: UsageSlice }>;
   days: Array<UsageSlice & { day: string; profile: string }>;
   /** Every day (or hour) the window covers, oldest first, the ones with no usage too. */
   buckets: string[];
-  models: Array<UsageSlice & { model: string }>;
-  projects: Array<UsageSlice & { project: string }>;
-  sessions: Array<UsageSlice & { sessionId: string; profile: string; project: string }>;
+  /** Only requested by the web report. Keys align with buckets, even for empty columns. */
+  chart?: {
+    unit: 'hour' | 'day' | 'week' | 'month';
+    keys: string[];
+    details: Record<string, UsageBreakdown>;
+  };
 }
 
 function emptySlice(): UsageSlice {
@@ -535,13 +541,17 @@ function bucketsBetween(fromMs: number, toMs: number, byHour: boolean): string[]
 }
 
 /** `byHour` splits `days` by the hour instead — `2026-05-14T09` — for a window of a day or two. */
-export function usageReport(config: AimuxConfig, options: UsageOptions & { top?: number; byHour?: boolean } = {}): UsageReport {
+export function usageReport(config: AimuxConfig, options: UsageOptions & { top?: number; byHour?: boolean; chartDetails?: boolean } = {}): UsageReport {
   const top = options.top ?? 15;
   const profiles = new Map<string, UsageSlice & { profile: string; sessions: Set<string>; models: Set<string>; background: UsageSlice }>();
   const days = new Map<string, UsageSlice & { day: string; profile: string }>();
-  const models = new Map<string, UsageSlice & { model: string }>();
-  const projects = new Map<string, UsageSlice & { project: string }>();
-  const sessions = new Map<string, UsageSlice & { sessionId: string; profile: string; project: string }>();
+  const newBreakdown = () => ({
+    models: new Map<string, UsageBreakdown['models'][number]>(),
+    projects: new Map<string, UsageBreakdown['projects'][number]>(),
+    sessions: new Map<string, UsageBreakdown['sessions'][number]>(),
+  });
+  const overall = newBreakdown();
+  const columns = new Map<string, typeof overall>();
 
   const slice = <K, T extends UsageSlice>(map: Map<K, T>, key: K, make: () => T): T => {
     let found = map.get(key);
@@ -559,11 +569,25 @@ export function usageReport(config: AimuxConfig, options: UsageOptions & { top?:
   }
 
   const now = Date.now();
-  let earliest = options.sinceMs ?? now;
+  const records = collectUsageRecords(config, options);
+  const earliest = records.reduce((first, rec) => Math.min(first, rec.at), options.sinceMs ?? now);
+  const buckets = bucketsBetween(earliest, now, options.byHour === true);
+  const unit = options.byHour ? 'hour' : buckets.length > 370 ? 'month' : buckets.length > 62 ? 'week' : 'day';
+  const columnOf = new Map<string, string>();
+  if (options.chartDetails) {
+    for (const bucket of buckets) {
+      let key = bucket;
+      if (unit === 'month') key = bucket.slice(0, 7);
+      if (unit === 'week') {
+        const monday = new Date(bucket + 'T12:00:00');
+        monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7);
+        key = localDay(monday.getTime());
+      }
+      columnOf.set(bucket, key);
+    }
+  }
 
-  for (const rec of collectUsageRecords(config, options)) {
-    if (rec.at < earliest) earliest = rec.at;
-
+  for (const rec of records) {
     const day = localDay(rec.at, options.byHour);
     // No profile's: at least say which tool's subscription it ran on.
     const who = rec.profile === 'unknown' && rec.cli === 'codex' ? 'unknown (codex)' : rec.profile;
@@ -574,10 +598,24 @@ export function usageReport(config: AimuxConfig, options: UsageOptions & { top?:
     const touched: UsageSlice[] = [
       profile,
       slice(days, `${day}|${who}`, () => ({ ...emptySlice(), day, profile: who })),
-      slice(models, rec.model, () => ({ ...emptySlice(), model: rec.model })),
-      slice(projects, rec.project, () => ({ ...emptySlice(), project: rec.project })),
-      slice(sessions, rec.sessionId, () => ({ ...emptySlice(), sessionId: rec.sessionId, profile: who, project: rec.project })),
     ];
+    const addBreakdown = (group: typeof overall, sessionKey: string) => {
+      touched.push(
+        slice(group.models, rec.model, () => ({ ...emptySlice(), model: rec.model })),
+        slice(group.projects, rec.project, () => ({ ...emptySlice(), project: rec.project })),
+        slice(group.sessions, sessionKey, () => ({ ...emptySlice(), sessionId: rec.sessionId, profile: who, project: rec.project })),
+      );
+    };
+    addBreakdown(overall, rec.sessionId);
+    const key = columnOf.get(day);
+    if (key !== undefined) {
+      let group = columns.get(key);
+      if (!group) {
+        group = newBreakdown();
+        columns.set(key, group);
+      }
+      addBreakdown(group, JSON.stringify([who, rec.project, rec.sessionId]));
+    }
 
     if (rec.background) touched.push(profile.background);
     for (const each of touched) {
@@ -599,15 +637,23 @@ export function usageReport(config: AimuxConfig, options: UsageOptions & { top?:
     return all.filter((each) => picked.has(each));
   };
 
+  const rank = (group: typeof overall): UsageBreakdown => ({
+    models: biggestFirst(group.models.values()),
+    projects: heaviest(group.projects.values()),
+    sessions: heaviest(group.sessions.values()),
+  });
+
   return {
     profiles: biggestFirst(profiles.values())
       .sort((a, b) => Number(a.profile.startsWith('unknown')) - Number(b.profile.startsWith('unknown')))
       .map(({ sessions: ran, models: used, ...rest }) => ({ ...rest, sessions: ran.size, models: [...used] })),
     days: [...days.values()].sort((a, b) => a.day.localeCompare(b.day) || a.profile.localeCompare(b.profile)),
-    buckets: bucketsBetween(earliest, now, options.byHour === true),
-    models: biggestFirst(models.values()),
-    projects: heaviest(projects.values()),
-    sessions: heaviest(sessions.values()),
+    buckets,
+    ...rank(overall),
+    ...(options.chartDetails && { chart: {
+      unit, keys: [...columnOf.values()],
+      details: Object.fromEntries([...columns].map(([key, group]) => [key, rank(group)])),
+    } }),
   };
 }
 

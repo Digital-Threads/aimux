@@ -11,9 +11,8 @@ export function keepOpenOnFailure(command: string): string {
 }
 
 /**
- * A pane's border: its subscription, then what its session is doing (`working`, `your
- * turn`, `needs your OK`). The mod in the pane sets both as they change — a session
- * that moves on to another subscription relabels its pane.
+ * `aimux run` updates the subscription at each launch. The Claude mod adds the
+ * activity reported by the session, such as `working` or `needs your OK`.
  */
 export const PANE_BORDER = ' #{@aimux_profile}#{?#{@aimux_state}, · #{@aimux_state},} ';
 
@@ -62,9 +61,9 @@ export function openSplit(opts: SplitOptions, deps: SplitDeps): void {
     }
 
     // The label lives in a pane option, not the pane title: claude sets the terminal
-    // title itself and would overwrite a title-based label as soon as it starts.
+    // title itself. Only fill an unset profile: a running pane may already have moved.
     for (const [pane, profile] of panes) {
-      deps.tmux(['set-option', '-p', '-t', pane, '@aimux_profile', profile]);
+      deps.tmux(['set-option', '-poq', '-t', pane, '@aimux_profile', profile]);
     }
     deps.tmux(['set-option', '-w', '-t', firstPane, 'pane-border-status', 'top']);
     deps.tmux(['set-option', '-w', '-t', firstPane, 'pane-border-format', PANE_BORDER]);
