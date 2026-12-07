@@ -13,6 +13,8 @@ export interface RunOptions {
   onSpawn?: (pid: number) => void;
   /** Extra variables for this launch, over the profile's own. */
   env?: Record<string, string>;
+  /** Hold the CLI's stdout back and hand it over here once it exits, instead of printing it. */
+  holdStdout?: (text: string) => void;
 }
 
 const ENV_LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/;
@@ -216,16 +218,21 @@ export function launchProfile(
 
   return new Promise((resolve, reject) => {
     const child = spawn(params.cli, params.args, {
-      stdio: 'inherit',
+      stdio: ['inherit', options.holdStdout ? 'pipe' : 'inherit', 'inherit'],
       env: { ...baseEnv, ...params.env, ...options.env },
     });
     if (child.pid !== undefined) options.onSpawn?.(child.pid);
+
+    const held: Buffer[] = [];
+    child.stdout?.on('data', (chunk: Buffer) => held.push(chunk));
 
     child.on('error', (err) => {
       reject(new Error(`Failed to launch ${params.cli}: ${err.message}`));
     });
 
-    child.on('exit', (code, signal) => {
+    // 'close', not 'exit': held output is whole only once the pipe has drained.
+    child.on(options.holdStdout ? 'close' : 'exit', (code, signal) => {
+      options.holdStdout?.(Buffer.concat(held).toString('utf-8'));
       if (signal) {
         resolve(128 + (signal === 'SIGINT' ? 2 : signal === 'SIGTERM' ? 15 : 1));
         return;

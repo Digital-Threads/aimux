@@ -209,7 +209,9 @@ works inside `aimux split` panes too.
   same way, as `codex resume <id>` there. It needs a second codex profile.
 - **Runs nobody watches.** `aimux run <profile> -p "…"` (a script, cron, CI) has nobody
   to ask: when its subscription runs out, it moves to the one with the most room on its
-  own and tells claude to carry on from where it stopped. `--no-session-persistence`
+  own and tells claude to carry on from where it stopped. Only the last run's answer
+  reaches stdout; what the run that ran out printed goes to stderr. A `-p` run does not
+  change the profile `aimux run` offers first in that folder. `--no-session-persistence`
   keeps the old behaviour, a run that ends at the limit.
 - **Your spend order.** By default a move goes to the subscription with the most room.
   `aimux profile order personal work client` spends them in that order instead: a move
@@ -234,7 +236,8 @@ subscription in a band above the prompt, the one it runs on first:
   price.
 - **A move that costs nothing more.** From 80% of a window, once the session's prompt
   cache has gone cold (staying would write it all again too), the band offers a move
-  then and there: `/exit` carries the conversation over with no limit hit. With a spend
+  then and there: run `/exit`, say yes when aimux asks, and the conversation carries
+  over with no limit hit (say no, and `/exit` just quits). With a spend
   order, it offers to move back once a subscription earlier in the order has room
   again, with a desktop notification.
 - **Subagents near a limit.** From 90%, the band says once that subagents and workflows
@@ -245,8 +248,8 @@ subscription in a band above the prompt, the one it runs on first:
   90%, a search Claude would give an Explore agent runs under the subscription with the
   most room instead, as `aimux run <that one> -p`, and its answer comes back. That run
   can only read files (Read, Grep, Glob), uses no MCP servers, asks for permissions as a
-  plain session does (so a read outside the project is refused), and is saved as a
-  session of that subscription.
+  plain session does (so a read outside the project is refused), and keeps no session:
+  it is not in `/resume`, and `aimux usage` does not count it.
 - **The end of a login.** A claude.ai login now has a hard end that renewing can't
   move; `/aimux`, `aimux status` and the dashboard say when it is a week away, and
   `aimux auth login <profile>` once it has passed.

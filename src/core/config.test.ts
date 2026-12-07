@@ -271,6 +271,13 @@ describe('leftoverProfileDirs', () => {
     expect(leftoverProfileDirs(config({ ag: join(profiles, 'ag', '.gemini', 'antigravity-cli') }))).toEqual([]);
   });
 
+  it('counts a folder a profile reaches through a link as used, never offering to delete its login', () => {
+    mkdirSync(join(profiles, 'work'), { recursive: true });
+    symlinkSync(join(profiles, 'work'), join(TEST_DIR, 'claude-work'));
+
+    expect(leftoverProfileDirs(config({ work: join(TEST_DIR, 'claude-work') }))).toEqual([]);
+  });
+
   it('passes over files and links, and answers nothing with no profiles folder', () => {
     expect(leftoverProfileDirs(config({}))).toEqual([]);
 

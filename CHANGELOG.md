@@ -18,7 +18,8 @@ All notable changes to this project are documented here. The format is based on
 - **An unattended `aimux run <profile> -p "…"` carries on instead of dying.** With
   nobody to ask, a claude `-p` run that runs out of its subscription moves on its own to
   the one with the most room and tells claude to carry on from where it stopped. It runs
-  under a session id aimux gives it, so the session is known. `--no-session-persistence`
+  under a session id aimux gives it, so the session is known, and only the last run's
+  answer reaches stdout (the one that ran out goes to stderr). `--no-session-persistence`
   keeps the old behaviour.
 - **`aimux profile order <profiles…>`**: the order claude subscriptions are spent in. A
   move goes to the first one with room, the next only once it runs out; no names prints
@@ -26,8 +27,8 @@ All notable changes to this project are documented here. The format is based on
 - **The mod prices a move and offers cheaper ones.** The offer says how many tokens the
   other subscription has to read into its prompt cache and what that costs at list
   price. From 80% of a window, once this session's cache has gone cold (staying writes
-  it all again too), it offers a move that costs nothing more, and `/exit` moves with no
-  limit hit. With a spend order, it offers to move back, with a desktop notification,
+  it all again too), it offers a move that costs nothing more: `/exit`, then a yes when
+  aimux asks, moves with no limit hit. With a spend order, it offers to move back, with a desktop notification,
   once a subscription earlier in the order has room again.
 - **`aimux mod on` / `aimux mod off`.** `on` loads the aimux band into every Claude
   session, not only the ones `aimux run` starts, by naming it in the shared
@@ -43,8 +44,8 @@ All notable changes to this project are documented here. The format is based on
 - **Searches near a limit** (`/config`, off by default). From 90%, a search Claude would
   give an Explore agent runs under the subscription with the most room as a `claude -p`
   there that can only read files (Read, Grep, Glob; no MCP servers; permissions asked as
-  a plain session asks them, so a read outside the project is refused), and its answer
-  comes back to this session.
+  a plain session asks them, so a read outside the project is refused; no session is
+  kept), and its answer comes back to this session.
 - **What the spend came from.** `aimux usage` and the dashboard show Claude's spend by
   effort level, and what each cause of a prompt-cache miss cost over reading the same
   tokens from the cache (nothing cached to build on, earlier messages changed, the
@@ -66,8 +67,15 @@ All notable changes to this project are documented here. The format is based on
   twice when codex repeats a running total.
 - The first `aimux usage` or dashboard after the upgrade reads the transcripts once more,
   to pick up the effort and cache-miss figures and the hour-long cache writes.
+- A `-p` run no longer changes the profile `aimux run` offers first in that folder, and
+  the `Auto-sync:` line goes to stderr, so it never mixes into a `-p` run's answer.
 
 ### Fixed
+- **The weekly forecast ran ahead of itself.** It counted the working hours left as if a
+  new working day began at each reading, so a reading taken in the evening counted the
+  night as work: 14% sixteen hours into a week read 108% by the reset instead of 98%. The
+  hours gone and the hours left, and the time a window runs out, are now counted from the
+  window's start. The dashboard's verdicts move with it.
 - **Cache writes kept for an hour were priced as five-minute ones.** Claude Code writes
   its prompt cache for an hour, which Anthropic bills at twice the input price, not 1.25
   times; dollar estimates in `aimux usage` and the dashboard now use that.

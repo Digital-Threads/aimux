@@ -203,6 +203,9 @@ describe('codexContinuationArgs', () => {
     expect(codexContinuationArgs(['resume', '01a20000-0000-7000-8000-000000000000', '--yolo'], ID)).toEqual(['resume', ID, '--yolo']);
     expect(codexContinuationArgs(['resume', '--last'], ID)).toEqual(['resume', ID]);
     expect(codexContinuationArgs(['fix the failing test', '--yolo'], ID)).toEqual(['resume', ID, '--yolo']);
+    expect(codexContinuationArgs(['--full-auto', 'refactor auth'], ID)).toEqual(['resume', ID, '--full-auto']);
+    expect(codexContinuationArgs(['-m', 'gpt-6.2', 'refactor auth', '-C', 'src'], ID)).toEqual(['resume', ID, '-m', 'gpt-6.2', '-C', 'src']);
+    expect(codexContinuationArgs(['resume', '01a20000-0000-7000-8000-000000000000', 'go on', '--search'], ID)).toEqual(['resume', ID, '--search']);
   });
 
   it('reads the session a codex launch names', () => {
@@ -229,6 +232,13 @@ describe('unattended -p runs', () => {
   it('adds the word to carry on when the prompt came on stdin', () => {
     expect(printContinuationArgs(['--session-id', S, '-p', '--output-format', 'json'], S, undefined))
       .toEqual(['-p', CARRY_ON_PROMPT, '--output-format', 'json', '--resume', S]);
+  });
+
+  it('takes out the one prompt argument, after piped input too, and leaves a flag value that reads the same', () => {
+    expect(printContinuationArgs(['--session-id', S, '-p', 'summarize'], S, 'the piped file\n\nsummarize'))
+      .toEqual(['-p', CARRY_ON_PROMPT, '--resume', S]);
+    expect(printContinuationArgs(['--session-id', S, '--model', 'opus', '-p', 'opus'], S, 'opus'))
+      .toEqual(['--model', 'opus', '-p', CARRY_ON_PROMPT, '--resume', S]);
   });
 
   it('says it once when the run moves again', () => {
@@ -366,14 +376,20 @@ describe('runWithContinuation', () => {
   // The mod offers a move before anything ran out — the cache went cold, so moving costs
   // nothing more; a subscription earlier in the spend order has room again. No limit is
   // recorded then, and the person's choice is where it goes.
-  it('moves where the person chose when they agreed to move before anything ran out', async () => {
+  it('asks, then moves where the offer named when /exit followed a move offered before anything ran out', async () => {
     const { seen, deps } = scripted([null], { agreed: ['work'], anytime: [true], codes: [0, 6] });
 
     expect(await runWithContinuation('personal', ['--add-dir', 'x'], true, deps)).toBe(6);
+    expect(seen.asked).toEqual(['\nCarry this session on to work, as the band offered? [Y/n] ']);
     expect(seen.launches).toEqual([['personal', ['--add-dir', 'x']], ['work', ['--add-dir', 'x', '--resume', 's0']]]);
     expect(seen.prepared).toEqual(['personal', 'work']);
-    expect(seen.asked).toEqual([]);
-    expect(seen.said.join('\n')).toContain('Continuing this session on work, as you chose.');
+  });
+
+  it('just exits when the /exit after such an offer was meant to leave', async () => {
+    const { seen, deps } = scripted([null], { agreed: ['work'], anytime: [true], answer: false });
+
+    await runWithContinuation('personal', [], true, deps);
+    expect(seen.launches).toHaveLength(1);
   });
 
   it('says how to move when the session it ended on is not known', async () => {
@@ -427,6 +443,18 @@ describe('runWithContinuation', () => {
     expect(seen.asked).toEqual([]);
     expect(seen.said.join('\n')).toContain('Nobody is here to ask, so this run moves to spare (5h 10%, 7d 20%).');
     expect(seen.launches).toEqual([['work', ['-p', 'fix it']], ['spare', ['-p', 'carry on', '--resume', 'abc']]]);
+  });
+
+  it('prints only the last run\'s answer: the one that ran out goes to stderr', async () => {
+    const { deps } = scripted([{ sessionId: 'abc', hit: HIT, next: room('spare') }, null], { codes: [1, 0] });
+    const outputs = ['Claude usage limit reached.\n', '{"result":"done"}\n'];
+    const launch = deps.launch;
+    deps.launch = async (profile, args) => ({ ...(await launch(profile, args)), output: outputs.shift() });
+    const emitted: [string, boolean][] = [];
+    deps.emit = (text, isAnswer) => { emitted.push([text, isAnswer]); };
+
+    await runWithContinuation('work', ['-p', 'fix it'], true, deps, { unattended: true, carry: (_args, id) => ['-p', 'carry on', '--resume', id] });
+    expect(emitted).toEqual([['Claude usage limit reached.\n', false], ['{"result":"done"}\n', true]]);
   });
 
   it('never looks for a limit when the launch has no conversation to carry on', async () => {

@@ -602,6 +602,7 @@ export function openScanNotes(): {
   try {
     const saved = JSON.parse(readFileSync(path, 'utf-8'));
     // 2: a helper's sums keep the part of its cache writes kept for an hour.
+    // 3: and the effort it ran at, and its cache misses by cause.
     if (saved.v === NOTES_VERSION && saved.files && typeof saved.files === 'object') files = saved.files;
   } catch {
     // first scan

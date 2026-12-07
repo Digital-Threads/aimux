@@ -81,6 +81,26 @@ describe('the mod in every session', () => {
     expect(linkMod(moved)).toBe(false);
   });
 
+  it('turned off, leaves a folder of the person\'s own at the link alone and does not fail', () => {
+    setModEverywhere(config, true, modDir());
+    rmSync(modLink());
+    mkdirSync(modLink());
+
+    expect(() => setModEverywhere(config, false, modDir())).not.toThrow();
+    expect(existsSync(modLink())).toBe(true);
+    expect(modIsOn(config)).toBe(false);
+  });
+
+  it('is asked of the settings a profile reads, which one keeping its own does not share', () => {
+    setModEverywhere(config, true, modDir());
+    const own = join(root, 'work', 'settings.json');
+    mkdirSync(join(root, 'work'));
+    writeFileSync(own, '{}\n');
+
+    expect(modIsOn(config, settingsFile())).toBe(true);
+    expect(modIsOn(config, own)).toBe(false);
+  });
+
   it('refuses settings that are not JSON, rather than write over them', () => {
     writeFileSync(settingsFile(), '{ not json');
     expect(() => setModEverywhere(config, true, modDir())).toThrow();

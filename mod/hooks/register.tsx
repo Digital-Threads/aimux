@@ -298,7 +298,6 @@ async function moveCost($: EngineInterface): Promise<string> {
   return `Moving re-reads ${tokenCount(cache.recacheTokens)} tokens there${dollars}.`;
 }
 
-/** Offer a move before anything ran out: under the band, and run by the person's `/exit`. */
 /** How the person moves the conversation to `to`: where aimux run started the session,
  *  /exit is enough — aimux carries it over; anywhere else they run aimux after it. */
 async function moveStep($: EngineInterface, to: string): Promise<string> {
@@ -307,6 +306,8 @@ async function moveStep($: EngineInterface, to: string): Promise<string> {
   return `To carry this conversation to ${to}: /exit, then aimux run ${to} --resume ${await $.session.id()}`;
 }
 
+/** Offer a move before anything ran out: under the band, and run by the person's `/exit`,
+ *  after which aimux asks once more — the /exit may just have been them leaving. */
 async function offerEarly($: EngineInterface, to: string, why: string): Promise<string> {
   const cost = await moveCost($);
   const text = [why, cost, await moveStep($, to)].filter(Boolean).join(' ');
@@ -536,7 +537,8 @@ async function spillSearch($: EngineInterface, e: AgentSpawnInput): Promise<stri
  * one-off `claude -p` that can only read files, on the model this session runs on (an
  * Explore agent's own). Its answer is the tool's result. The mod stays out of that run.
  * It asks for permissions as a plain session does, whatever mode the other profile's
- * settings choose: with nobody to ask, a read outside this project is refused.
+ * settings choose: with nobody to ask, a read outside this project is refused. It keeps
+ * no session, so none turns up in /resume.
  */
 async function runSpill($: EngineInterface, prompt: unknown): Promise<ToolCallResult> {
   if (typeof prompt !== 'string' || !prompt.trim()) return { deny: 'Give the whole search task as prompt.' };
@@ -544,7 +546,7 @@ async function runSpill($: EngineInterface, prompt: unknown): Promise<ToolCallRe
   const spill = await spillTarget($);
   if (!spill) return { deny: 'No other subscription is needed or has room now: use the Agent tool for this search.' };
 
-  const argv = [...aimux!, 'run', spill.to, '-p', '--model', await $.session.model(), '--tools', SPILL_TOOLS, '--permission-mode', 'default', '--strict-mcp-config'];
+  const argv = [...aimux!, 'run', spill.to, '-p', '--model', await $.session.model(), '--tools', SPILL_TOOLS, '--permission-mode', 'default', '--strict-mcp-config', '--no-session-persistence'];
   try {
     const { exitCode, stdout, stderr } = await $.process.run(argv, { stdin: prompt, timeoutMs: 600_000, env: { AIMUX_NO_MOD: '1' } });
     if (exitCode !== 0) return { deny: `The search under ${spill.to} failed (${stderr.trim().split('\n').pop() || `exit ${exitCode}`}): use the Agent tool for it.` };

@@ -139,17 +139,37 @@ export function codexSessionIdFromArgs(args: string[]): string | undefined {
   return args[0] === 'resume' && args[1] && UUID.test(args[1]) ? args[1] : undefined;
 }
 
+/** codex's options that take a value (codex 0.174): the arg after one is its value. */
+const CODEX_VALUE_FLAGS = new Set([
+  '-c', '--config', '--enable', '--disable', '--remote', '--remote-auth-token-env', '--env',
+  '-i', '--image', '-m', '--model', '--local-provider', '-p', '--profile', '-s', '--sandbox',
+  '-C', '--cd', '--add-dir', '-a', '--ask-for-approval',
+]);
+
 /**
  * The args to carry a codex session over: `resume <id>`, then the user's own flags —
  * codex takes its session flags after `resume` as well. Whatever picked the old session
- * (`resume <id>`, `--last`, `--all`) is dropped, and so is an opening prompt.
+ * (`resume <id>`, `--last`, `--all`) is dropped, and so is the opening prompt, wherever
+ * it stood among the flags: the session already holds it.
  */
 export function codexContinuationArgs(original: string[], sessionId: string): string[] {
-  let rest = original;
-  if (rest[0] === 'resume') rest = rest[1] && !rest[1].startsWith('-') ? rest.slice(2) : rest.slice(1);
-  else if (rest[0] && !rest[0].startsWith('-')) rest = rest.slice(1);
+  const kept: string[] = [];
 
-  return ['resume', sessionId, ...rest.filter((a) => a !== '--last' && a !== '--all')];
+  for (let i = original[0] === 'resume' ? 1 : 0; i < original.length; i++) {
+    const arg = original[i];
+    if (arg === '--') break;
+    if (arg === '--last' || arg === '--all') continue;
+
+    if (CODEX_VALUE_FLAGS.has(arg)) {
+      kept.push(...original.slice(i, i + 2));
+      i++;
+    } else if (arg.startsWith('-')) {
+      kept.push(arg);
+    }
+    // Anything else is the session `resume` named or the prompt: both are replaced.
+  }
+
+  return ['resume', sessionId, ...kept];
 }
 
 /** Whether the args already choose which session claude opens. */
@@ -169,14 +189,33 @@ export function withSessionId(args: string[], id: string): string[] {
 export const CARRY_ON_PROMPT = 'Your last turn was cut off because a usage limit ran out. You now run on another subscription: carry on with the task from where it stopped.';
 
 /**
+ * Where the prompt the transcript recorded stands in the args: the last arg that is it,
+ * else the last one that ends it on a line of its own (claude puts piped input ahead of
+ * the prompt). -1 when the prompt came on stdin alone.
+ */
+function promptIndex(args: string[], prompt: string): number {
+  for (let i = args.length - 1; i >= 0; i--) {
+    if (args[i] === prompt) return i;
+  }
+  for (let i = args.length - 1; i >= 0; i--) {
+    if (args[i] && !args[i].startsWith('-') && prompt.endsWith(`\n${args[i]}`)) return i;
+  }
+
+  return -1;
+}
+
+/**
  * The args to carry an unattended `-p` run over: the user's flags and `--resume <id>`,
  * with the prompt the run already sent (`prompt`, as the transcript recorded it) replaced
  * by a word to carry on — put right after `-p`, where no flag can take it for its value.
  */
 export function printContinuationArgs(original: string[], sessionId: string, prompt?: string): string[] {
-  const kept = continuationArgs(original.filter((a) => a !== prompt && a !== CARRY_ON_PROMPT), sessionId);
-  const at = kept.findIndex((a) => a === '-p' || a === '--print');
-  return [...kept.slice(0, at + 1), CARRY_ON_PROMPT, ...kept.slice(at + 1)];
+  const args = original.filter((a) => a !== CARRY_ON_PROMPT);
+  const at = prompt === undefined ? -1 : promptIndex(args, prompt);
+  const kept = continuationArgs(at === -1 ? args : [...args.slice(0, at), ...args.slice(at + 1)], sessionId);
+  const print = kept.findIndex((a) => a === '-p' || a === '--print');
+
+  return [...kept.slice(0, print + 1), CARRY_ON_PROMPT, ...kept.slice(print + 1)];
 }
 
 /** One launch of the CLI: how it exited and which session it ended on. */
@@ -188,9 +227,13 @@ export interface LaunchResult {
   /** The subscription the person already agreed to move to, inside claude (the mod's
    *  `/exit`); absent when they did not. */
   moveAgreed?: string;
-  /** They agreed before anything ran out (a cold cache, a subscription earlier in the
-   *  spend order with room again): the move goes where they chose, with no limit hit. */
+  /** They ran /exit after a move offered before anything ran out (a cold cache, a
+   *  subscription earlier in the spend order with room again): the move goes where the
+   *  offer named, with no limit hit, once they say yes to it here. */
   moveAnytime?: boolean;
+  /** What the CLI printed, held back (an unattended `-p` run): it goes out only if this
+   *  launch is the last, since a run that moves on would leave two answers on stdout. */
+  output?: string;
 }
 
 /** What the loop needs from the outside world — the CLI wires the real ones. */
@@ -201,6 +244,9 @@ export interface RunDeps {
   plan(profile: string, session: { id?: string; since: number }): Promise<ContinuationPlan | null>;
   ask(question: string): boolean;
   say(line: string): void;
+  /** Print a launch's held-back output: to stdout as the answer, or to stderr when a
+   *  later launch carried the run on. */
+  emit?(text: string, isAnswer: boolean): void;
 }
 
 /** Claude's window names, in the words its own status line uses. */
@@ -246,10 +292,13 @@ export async function runWithContinuation(
         break;
       }
 
-      deps.say(`\nContinuing this session on ${run.moveAgreed}, as you chose.`);
+      // Nothing ran out: /exit may just have been the person leaving, so it is asked.
+      if (!deps.ask(`\nCarry this session on to ${run.moveAgreed}, as the band offered? [Y/n] `)) break;
+
       current = run.moveAgreed;
       args = carry(args, run.sessionId);
       deps.prepare(current);
+      if (run.output) deps.emit?.(run.output, false);
       run = await deps.launch(current, args);
       continue;
     }
@@ -274,6 +323,12 @@ export async function runWithContinuation(
       break;
     }
 
+    // A run that moves on leaves its answer to the next one: what it printed is the limit's error.
+    if (run.output) {
+      deps.emit?.(run.output, false);
+      run = { ...run, output: undefined };
+    }
+
     const { fiveHourPct, weeklyPct } = plan.next.status;
     const where = `${plan.next.profile} (5h ${fmtPct(fiveHourPct)}, 7d ${fmtPct(weeklyPct)})`;
     if (run.moveAgreed) {
@@ -289,6 +344,8 @@ export async function runWithContinuation(
     deps.prepare(current);
     run = await deps.launch(current, args);
   }
+
+  if (run.output) deps.emit?.(run.output, true);
 
   return run.code;
 }

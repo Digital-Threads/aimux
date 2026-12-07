@@ -82,14 +82,9 @@ function askYes(question: string): boolean {
 }
 
 /**
- * What the Claude Code mod recorded for one launch: the subscription the person agreed
- * to move the session to (they ran the `/exit` it offered once theirs ran out), or
- * nothing. Read once: the file goes with it.
- */
-/**
  * What the mod left when the person ran its `/exit`: the subscription to move to, and
- * `anytime` on a second line when they chose to move before anything ran out. A name
- * that is no other claude profile here is dropped.
+ * `anytime` on a second line when it was offered before anything ran out. A name that is
+ * no other claude profile here is dropped. Read once: the file goes with it.
  */
 function takeHandoff(path: string, config: AimuxConfig, from: string): { to: string; anytime: boolean } | undefined {
   if (!existsSync(path)) return undefined;
@@ -546,12 +541,15 @@ program
         if (!config.profiles[name].is_source && !launchingSubcommand) {
           const sync = syncProfile(config, name);
           const hasChanges = sync.created.length > 0 || sync.repaired.length > 0 || sync.conflicts.length > 0;
+          // stderr: a `-p` run's stdout is its answer, which a script reads.
           if (hasChanges) {
-            console.log(`Auto-sync: ${formatSyncSummary(sync)}`);
+            console.error(`Auto-sync: ${formatSyncSummary(sync)}`);
           }
         }
 
-        if (!launchingSubcommand) {
+        // The folder's last profile is the one a person chose to work on here: a `-p` run
+        // (a script, or a search the mod sent to another subscription) does not change it.
+        if (!launchingSubcommand && !printRun) {
           recordHistory(process.cwd(), name);
         }
 
@@ -598,15 +596,21 @@ program
       // interactive claude sessions aimux starts.
       const withMod = continuable && runCli === 'claude' && !process.env.AIMUX_NO_MOD && !cliArgs.includes('--bare') && existsSync(MOD_DIR);
       // With `aimux mod on` the settings load the mod already: a --plugin-dir would load it
-      // twice. Its link follows this aimux, wherever an upgrade put it.
-      const loadedBySettings = withMod && modIsOn(config);
-      if (loadedBySettings) {
+      // twice. Asked of each profile's own settings, which one that keeps its own does not
+      // share. The link follows this aimux, wherever an upgrade put it.
+      const loadedBySettings = (profile: string) => {
+        if (!withMod || !modIsOn(config, join(expandHome(config.profiles[profile].path), 'settings.json'))) return false;
+
         try {
           linkMod(MOD_DIR);
         } catch {
           // a folder of the person's own at the link: leave it, the mod loads from settings as it is
         }
-      }
+        return true;
+      };
+      // An unattended run's answer is held until it is known to be the last (see
+      // runWithContinuation); a stream of events is left to flow as it comes.
+      const holdAnswer = unattended && !cliArgs.some((a) => a === 'stream-json' || a === '--output-format=stream-json');
       let launches = 0;
       let lastSince = 0;
 
@@ -621,9 +625,10 @@ program
         const since = Date.now();
         lastSince = since;
         const handoff = withMod ? join(getAimuxDir(), 'handoff', `${process.pid}-${launches++}`) : undefined;
+        let output: string | undefined;
         const code = await launchProfile(config, profile, {
           model: options.model,
-          extraArgs: withMod && !loadedBySettings ? ['--plugin-dir', MOD_DIR, ...extraArgs] : extraArgs,
+          extraArgs: withMod && !loadedBySettings(profile) ? ['--plugin-dir', MOD_DIR, ...extraArgs] : extraArgs,
           env: withMod && handoff
             ? {
               AIMUX_RUN_PROFILE: profile,
@@ -639,12 +644,13 @@ program
                 : followProcessSession(expandHome(config.profiles[profile].path), pid);
             }
             : undefined,
+          holdStdout: holdAnswer ? (text) => { output = text; } : undefined,
         });
         follower?.stop();
 
         const agreed = handoff ? takeHandoff(handoff, config, profile) : undefined;
         const named = runCli === 'codex' ? codexSessionIdFromArgs(extraArgs) : sessionIdFromArgs(extraArgs);
-        return { code, since, moveAgreed: agreed?.to, moveAnytime: agreed?.anytime, sessionId: follower?.current() ?? named };
+        return { code, since, moveAgreed: agreed?.to, moveAnytime: agreed?.anytime, sessionId: follower?.current() ?? named, output };
       };
 
       const exitCode = await runWithContinuation(profileName, runArgs, continuable || unattended, {
@@ -653,6 +659,7 @@ program
         plan: (name, session) => planContinuation(config, name, session),
         ask: askYes,
         say: (line) => console.error(line),
+        emit: (text, isAnswer) => (isAnswer ? process.stdout : process.stderr).write(text),
       }, {
         cli: runCli,
         unattended,

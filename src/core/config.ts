@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { join, resolve, sep, isAbsolute } from 'node:path';
 import { parse, stringify } from 'yaml';
 import type { AimuxConfig, ProfileConfig, HistoryEntry } from '../types/index.js';
@@ -366,12 +366,20 @@ export function leftoverProfileDirs(config: AimuxConfig): string[] {
     return [];
   }
 
-  const used = Object.values(config.profiles).map((p) => resolve(expandHome(p.path)));
+  // Compared where they really are: a profile's path may reach its folder through a link.
+  const real = (path: string) => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return resolve(path);
+    }
+  };
+  const used = Object.values(config.profiles).map((p) => real(expandHome(p.path)));
 
   return entries
     .filter((entry) => entry.isDirectory())
     .map((entry) => join(root, entry.name))
-    .filter((dir) => !used.some((path) => path === dir || path.startsWith(dir + sep)))
+    .filter((dir) => !used.some((path) => path === real(dir) || path.startsWith(real(dir) + sep)))
     .sort();
 }
 

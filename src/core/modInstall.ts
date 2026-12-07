@@ -34,10 +34,10 @@ function pluginDirs(settings: Record<string, unknown>): string[] {
   return typeof value === 'string' ? value.split(delimiter).map((d) => d.trim()).filter(Boolean) : [];
 }
 
-/** Whether the shared settings load the mod in every session. */
-export function modIsOn(config: AimuxConfig): boolean {
+/** Whether settings load the mod: the shared ones, or the file a profile reads (its own, where it keeps one). */
+export function modIsOn(config: AimuxConfig, settingsFile = settingsPath(config)): boolean {
   try {
-    return pluginDirs(readSettings(settingsPath(config))).some((d) => expandHome(d) === modLink());
+    return pluginDirs(readSettings(settingsFile)).some((d) => expandHome(d) === modLink());
   } catch {
     return false;
   }
@@ -81,5 +81,14 @@ export function setModEverywhere(config: AimuxConfig, on: boolean, modDir: strin
   // Written through the path, not replaced: a settings.json kept as a link stays one.
   writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`);
 
-  if (!on) rmSync(modLink(), { force: true });
+  // Only a link of aimux's own: a folder of the person's there is theirs.
+  if (!on && isLink(modLink())) rmSync(modLink());
+}
+
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
