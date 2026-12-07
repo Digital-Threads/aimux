@@ -26,13 +26,14 @@ function engineBeneath(on: On) {
   on('command.run', () => ({ text: '' }));
   on('command.register', (_$, e) => ({ value: { command: e.name } }));
   on('classic.StopFailure', () => ({}));
+  on('session.state', (_$, e) => ({ status: e.status }));
 }
 
 /**
  * A session aimux launched as `dt`, with aimux answering `status --json` (or failing)
  * and the prompt box holding `draft`.
  */
-function launchedByAimux(on: On, answer = ran(JSON.stringify(LIMITS)), draft = '', windows: SessionRateLimit[] = []) {
+function launchedByAimux(on: On, answer = ran(JSON.stringify(LIMITS)), draft = '', windows: SessionRateLimit[] = [], env: Record<string, string> = {}) {
   engineBeneath(on);
   const seen = {
     toasts: [] as string[],
@@ -42,7 +43,7 @@ function launchedByAimux(on: On, answer = ran(JSON.stringify(LIMITS)), draft = '
     written: [] as [string, string][],
   };
 
-  mock.env(on, { AIMUX_RUN_PROFILE: 'dt', AIMUX_SELF: '["node","/aimux/dist/cli.js"]', AIMUX_HANDOFF: '/aimux/handoff/1' });
+  mock.env(on, { AIMUX_RUN_PROFILE: 'dt', AIMUX_SELF: '["node","/aimux/dist/cli.js"]', AIMUX_HANDOFF: '/aimux/handoff/1', ...env });
   on('process.run', (_$, e) => {
     seen.runs.push(e.argv);
     return { value: answer };
@@ -211,6 +212,35 @@ describe('aimux mod', () => {
 
     await $.command.run(EXIT);
     expect(seen.written).toEqual([['/aimux/handoff/1', 'main']]);
+  });
+
+  test('in an aimux split pane, labels the pane with its subscription and what the session is doing', async ($, on) => {
+    const clock = mock.clock(on);
+    const seen = launchedByAimux(on, undefined, '', [], { TMUX_PANE: '%3' });
+    await $.session.start(START);
+    await clock.settle();
+
+    await $.session.state({ status: 'busy' });
+    await $.session.state({ status: 'busy' });
+    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' });
+    await $.session.state({ status: 'idle' });
+
+    expect(seen.runs.filter((argv) => argv[0] === 'tmux')).toEqual([
+      ['tmux', 'set-option', '-p', '-t', '%3', '@aimux_profile', 'dt'],
+      ['tmux', 'set-option', '-p', '-t', '%3', '@aimux_state', 'working'],
+      ['tmux', 'set-option', '-p', '-t', '%3', '@aimux_state', 'needs your OK'],
+      ['tmux', 'set-option', '-p', '-t', '%3', '@aimux_state', 'your turn'],
+    ]);
+  });
+
+  test('outside tmux, starts no tmux', async ($, on) => {
+    const clock = mock.clock(on);
+    const seen = launchedByAimux(on);
+    await $.session.start(START);
+    await clock.settle();
+    await $.session.state({ status: 'busy' });
+
+    expect(seen.runs.filter((argv) => argv[0] === 'tmux')).toEqual([]);
   });
 
   test('leaves a draft alone when the window runs out', async ($, on) => {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { keepOpenOnFailure, openSplit } from './split.js';
+import { keepOpenOnFailure, openSplit, PANE_BORDER } from './split.js';
 
 /** Records tmux calls and hands out pane ids the way `-P -F '#{pane_id}'` would. */
 function fakeTmux() {
@@ -56,7 +56,17 @@ describe('openSplit', () => {
       ['set-option', '-p', '-t', '%1', '@aimux_profile', 'pl'],
     ]);
     expect(t.calls).toContainEqual(['set-option', '-w', '-t', '%0', 'pane-border-status', 'top']);
-    expect(t.calls).toContainEqual(['set-option', '-w', '-t', '%0', 'pane-border-format', ' #{@aimux_profile} ']);
+    // What the session in the pane is doing follows the name, once the mod has said.
+    expect(t.calls).toContainEqual(['set-option', '-w', '-t', '%0', 'pane-border-format', PANE_BORDER]);
+  });
+
+  it.runIf(spawnSync('tmux', ['-V']).status === 0)('shows a pane\'s state after its subscription, and nothing while there is none yet', () => {
+    const format = (profile: string, state: string) => execFileSync('tmux', ['-L', `aimux-test-${process.pid}`, '-f', '/dev/null', 'new-session', '-d', ';',
+      'set-option', '-p', '@aimux_profile', profile, ';', ...(state ? ['set-option', '-p', '@aimux_state', state, ';'] : []),
+      'display-message', '-p', PANE_BORDER, ';', 'kill-server'], { encoding: 'utf-8' }).trim();
+
+    expect(format('dt', '')).toBe('dt');
+    expect(format('pl', 'your turn')).toBe('pl · your turn');
   });
 
   it('starts every pane in the current directory', () => {

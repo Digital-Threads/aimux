@@ -168,6 +168,23 @@ let fetchedAt: number | undefined;
 let reading: Promise<boolean> | undefined;
 let offered: string | undefined;
 const warned = new Set<string>();
+/** The tmux pane this session runs in (`aimux split`), and what its border last said. */
+let pane: string | undefined;
+let paneState: string | undefined;
+
+/** What a session's state reads as on its pane's border. */
+const STATE_WORDS: Record<string, string> = { busy: 'working', waiting: 'your turn', idle: 'your turn' };
+
+/** Set one of this pane's labels; a tmux that is gone changes nothing. */
+async function label($: EngineInterface, option: string, value: string) {
+  if (!pane) return;
+
+  try {
+    await $.process.run(['tmux', 'set-option', '-p', '-t', pane, option, value], { timeoutMs: 5_000 });
+  } catch {
+    // tmux gone: nothing to label
+  }
+}
 
 async function snapshot($: EngineInterface): Promise<View | undefined> {
   return current ? { current, others, live: live ?? null, now: await $.clock.now(), service } : undefined;
@@ -318,6 +335,10 @@ export const register: Register = (on) => {
     if (aimux) {
       await $.command.register({ name: 'aimux', description: 'How much of every subscription is used, and when each resets' });
 
+      // In a pane of `aimux split`: the border names the subscription, a moved session's new one too.
+      pane = await $.env.get('TMUX_PANE');
+      if (current) await label($, '@aimux_profile', current);
+
       // On a timer, not awaited: the first prompt must not wait on a network probe.
       $.clock.after(0, () => void refresh($));
     }
@@ -367,6 +388,16 @@ export const register: Register = (on) => {
 
     await show($);
     $.clock.after(0, () => void refresh($));
+    return next(e);
+  });
+
+  on('session.state', async ($, e, next) => {
+    const state = e.status === 'waiting' && e.waitingFor === 'permission prompt' ? 'needs your OK' : STATE_WORDS[e.status];
+    if (pane && state && state !== paneState) {
+      paneState = state;
+      await label($, '@aimux_state', state);
+    }
+
     return next(e);
   });
 
