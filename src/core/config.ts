@@ -1,5 +1,5 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
-import { resolve, sep, isAbsolute } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { join, resolve, sep, isAbsolute } from 'node:path';
 import { parse, stringify } from 'yaml';
 import type { AimuxConfig, ProfileConfig, HistoryEntry } from '../types/index.js';
 import { DEFAULT_CONFIG, DEFAULT_PRIVATE_ELEMENTS } from '../types/index.js';
@@ -346,6 +346,29 @@ export function ensureAimuxDir(): void {
   if (!existsSync(profilesDir)) {
     mkdirSync(profilesDir, { recursive: true });
   }
+}
+
+/**
+ * The folders in ~/.aimux/profiles no profile uses: left by `profile remove --keep-dir`,
+ * by a profile renamed by hand, or made before a profile became the source. Some still
+ * hold a login. An agy profile's path is a folder inside its own, so that one counts.
+ */
+export function leftoverProfileDirs(config: AimuxConfig): string[] {
+  const root = getProfilesDir();
+  let entries;
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const used = Object.values(config.profiles).map((p) => resolve(expandHome(p.path)));
+
+  return entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(root, entry.name))
+    .filter((dir) => !used.some((path) => path === dir || path.startsWith(dir + sep)))
+    .sort();
 }
 
 export function ensureProfileDir(config: AimuxConfig, name: string): string {

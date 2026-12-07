@@ -17,6 +17,7 @@ export {
   configExists,
   ensureAimuxDir,
   ensureProfileDir,
+  leftoverProfileDirs,
 } from './config.js';
 
 

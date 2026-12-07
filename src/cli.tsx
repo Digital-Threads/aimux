@@ -9,7 +9,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   loadConfig, saveConfig, addProfile, removeProfile, profileNotFound, expandHome, getAimuxDir, getProfilesDir, standInHome,
-  ensureProfileDir, initAutoDetect, initFromSource, detectClaudeDirs, detectCodex, detectGemini,
+  ensureProfileDir, leftoverProfileDirs, initAutoDetect, initFromSource, detectClaudeDirs, detectCodex, detectGemini,
   syncProfile, syncAllProfiles, checkAllProfiles,
   launchProfile, getLastProfile, resolveProfileForDir, recordHistory, getProfile, loadActiveProfile, profileSetupToken,
   looksLikeSubcommand, adapterFor,
@@ -1293,6 +1293,13 @@ program
       const claude = claudeVersion();
       if (Object.values(config.profiles).some((p) => p.cli === 'claude') && claude && !versionAtLeast(claude, RENEW_MIN_CLAUDE)) {
         console.log(`\n⚠ claude ${claude} is older than ${RENEW_MIN_CLAUDE}: aimux won't renew a lapsed login. Update with: claude update`);
+      }
+
+      // Not a fault either: a folder no profile uses, often with an old login in it.
+      const leftovers = leftoverProfileDirs(config);
+      if (leftovers.length > 0) {
+        console.log(`\n⚠ ${leftovers.length === 1 ? 'A folder' : 'Folders'} in ~/.aimux/profiles no profile uses (an old login may still be in it):`);
+        for (const dir of leftovers) console.log(`    rm -rf ${posixQuote(dir)}`);
       }
 
       if (healthy) {

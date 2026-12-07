@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
 import { setAimuxDir } from './paths.js';
@@ -16,6 +16,7 @@ import {
   getLastProfile,
   matchGlob,
   resolveProfileForDir,
+  leftoverProfileDirs,
 } from './config.js';
 
 const TEST_DIR = join(tmpdir(), `aimux-test-${Date.now()}`);
@@ -234,3 +235,35 @@ describe('resolveProfileForDir', () => {
   });
 });
 
+describe('leftoverProfileDirs', () => {
+  // A profile removed with --keep-dir, or one made by hand, leaves its folder in
+  // ~/.aimux/profiles, sometimes with a login in it.
+  const profiles = join(TEST_DIR, 'profiles');
+  const config = (paths: Record<string, string>) => ({
+    version: 1,
+    shared_source: '~/.claude',
+    profiles: Object.fromEntries(Object.entries(paths).map(([name, path]) => [name, { cli: 'claude', path }])),
+    private: [],
+  });
+
+  it('names the folders no profile uses, and leaves alone the ones that are used', () => {
+    for (const name of ['work', 'main', 'old']) mkdirSync(join(profiles, name), { recursive: true });
+
+    expect(leftoverProfileDirs(config({ work: join(profiles, 'work'), main: '~/.claude' }))).toEqual([join(profiles, 'main'), join(profiles, 'old')]);
+  });
+
+  it("counts an agy profile's stand-in home as used: its path is a folder inside", () => {
+    mkdirSync(join(profiles, 'ag', '.gemini', 'antigravity-cli'), { recursive: true });
+
+    expect(leftoverProfileDirs(config({ ag: join(profiles, 'ag', '.gemini', 'antigravity-cli') }))).toEqual([]);
+  });
+
+  it('passes over files and links, and answers nothing with no profiles folder', () => {
+    expect(leftoverProfileDirs(config({}))).toEqual([]);
+
+    mkdirSync(profiles, { recursive: true });
+    writeFileSync(join(profiles, 'notes.txt'), 'x');
+    symlinkSync(TEST_DIR, join(profiles, 'link'));
+    expect(leftoverProfileDirs(config({}))).toEqual([]);
+  });
+});
