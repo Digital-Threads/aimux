@@ -22,7 +22,10 @@ import { cacheWritePrice } from './prices';
  * A band of its own rather than `$.ui.status`: the engine draws that line as one of
  * its pinned warnings, yellow with a ⚠, which reads as something being wrong.
  *
- * Inert in a session aimux did not launch: nothing names the profile or aimux.
+ * In a session aimux did not launch (`aimux mod on` loads the mod in every one) it asks
+ * the aimux on the PATH, under the profile `aimux use` chose, else the source profile a
+ * plain `claude` runs on; a move is then the person's to run, and the mod names it.
+ * Where aimux does not answer, or the profile is not known, it stays out of the way.
  */
 
 const REFRESH_MS = 5 * 60_000;
@@ -197,6 +200,8 @@ const hadRoom = new Map<string, boolean>();
 let cacheWatch: { cancel(): void } | undefined;
 /** The tmux pane this session runs in (`aimux split`), and what its border last said. */
 let pane: string | undefined;
+/** A plain `claude`: its profile is the source one aimux names when it first answers. */
+let onSource = false;
 let paneState: string | undefined;
 
 /** What a session's state reads as on its pane's border. */
@@ -232,6 +237,7 @@ async function readOthers($: EngineInterface, command: string[]): Promise<boolea
     others = reading.profiles;
     service = reading.service ?? null;
     spendOrder = Array.isArray(reading.spendOrder) ? reading.spendOrder : [];
+    if (onSource && !current && typeof reading.source === 'string') current = reading.source;
     return true;
   } catch {
     // aimux unreachable this time: keep the figures we have
@@ -289,9 +295,17 @@ async function moveCost($: EngineInterface): Promise<string> {
 }
 
 /** Offer a move before anything ran out: under the band, and run by the person's `/exit`. */
+/** How the person moves the conversation to `to`: where aimux run started the session,
+ *  /exit is enough — aimux carries it over; anywhere else they run aimux after it. */
+async function moveStep($: EngineInterface, to: string): Promise<string> {
+  if (handoff) return `Run /exit to carry this conversation to ${to}.`;
+
+  return `To carry this conversation to ${to}: /exit, then aimux run ${to} --resume ${await $.session.id()}`;
+}
+
 async function offerEarly($: EngineInterface, to: string, why: string): Promise<string> {
   const cost = await moveCost($);
-  const text = [why, cost, `Run /exit to carry this conversation to ${to}.`].filter(Boolean).join(' ');
+  const text = [why, cost, await moveStep($, to)].filter(Boolean).join(' ');
   early = { to, text };
   await show($);
 
@@ -387,7 +401,11 @@ async function report($: EngineInterface): Promise<string> {
   await show($);
 
   const now = await snapshot($);
-  if (!now) return 'aimux did not start this session, so it has nothing to show here.';
+  if (!now) {
+    return isFresh
+      ? 'aimux does not know which subscription this session runs on. Start it with aimux run <profile>, or pick one in this shell with aimux use <profile>.'
+      : 'aimux could not be reached, so there is nothing to show here.';
+  }
 
   return isFresh ? table(now) : `${table(now)}\n(aimux could not be reached just now — these are the last figures it gave)`;
 }
@@ -411,14 +429,22 @@ async function offerMove($: EngineInterface, window: SessionRateLimit, now: numb
 
   const [name, usage] = next;
   offered = name;
+  const cost = await moveCost($);
+  const room = `(5h ${pct(usage.fiveHourPct)}%, 7d ${pct(usage.weeklyPct)}%)`;
+
+  // Not started by aimux run: nothing carries the conversation over after /exit, so the
+  // person is given the command that does.
+  if (!handoff) {
+    notice($, `${head} ${name} has room ${room}. ${await moveStep($, name)}${cost ? ` ${cost}` : ''}`, 30_000);
+    return;
+  }
 
   // Never over a draft: the person's own words stay, and they type /exit themselves.
   const box = await $.prompt.read();
   const filled = box.text.trim() === '' && (await $.prompt.fill({ text: '/exit' })).isFilled;
   const how = filled ? 'Press Enter' : 'Run /exit';
 
-  const cost = await moveCost($);
-  notice($, `${head} ${how} to carry this conversation over to ${name} (5h ${pct(usage.fiveHourPct)}%, 7d ${pct(usage.weeklyPct)}%).${cost ? ` ${cost}` : ''}`, 30_000);
+  notice($, `${head} ${how} to carry this conversation over to ${name} ${room}.${cost ? ` ${cost}` : ''}`, 30_000);
 }
 
 /**
@@ -493,10 +519,20 @@ export const register: Register = (on, options) => {
   const budgetModel = typeof options.budgetModel === 'string' ? options.budgetModel : 'off';
 
   on('session.start', async ($, e, next) => {
-    current = await $.env.get('AIMUX_RUN_PROFILE');
+    const launched = await $.env.get('AIMUX_RUN_PROFILE');
     const self = await $.env.get('AIMUX_SELF');
-    aimux = current && self ? JSON.parse(self) : undefined;
     handoff = await $.env.get('AIMUX_HANDOFF');
+
+    if (launched && self) {
+      current = launched;
+      aimux = JSON.parse(self);
+    } else {
+      // Loaded by the settings (`aimux mod on`) into a session aimux did not start. A
+      // config dir no profile names here is a subscription aimux cannot tell: stay out.
+      current = await $.env.get('AIMUX_PROFILE');
+      onSource = !current && !(await $.env.get('CLAUDE_CONFIG_DIR'));
+      aimux = current || onSource ? ['aimux'] : undefined;
+    }
 
     if (aimux) {
       await $.command.register({ name: 'aimux', description: 'How much of every subscription is used, and when each resets' });

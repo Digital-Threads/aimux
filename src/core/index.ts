@@ -126,3 +126,4 @@ export type { SplitOptions, SplitDeps } from './split.js';
 export { startDashboard, liveData, openBrowser, browserCommand } from './dashboard.js';
 export type { AimuxData, Dashboard, UsageWindow } from './dashboard.js';
 export { mcpReply, serveMcp } from './mcp.js';
+export { setModEverywhere, modIsOn, linkMod, modLink } from './modInstall.js';

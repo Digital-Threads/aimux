@@ -582,10 +582,39 @@ describe('aimux mod', () => {
     });
   });
 
-  test('stays silent in a session aimux did not launch', async ($, on) => {
+  describe('in a session aimux did not start (aimux mod on)', () => {
+    const plain = { AIMUX_RUN_PROFILE: '', AIMUX_SELF: '', AIMUX_HANDOFF: '' };
+
+    test('a plain claude runs on the source profile aimux names, and a move is a command to run', async ($, on) => {
+      const clock = mock.clock(on, { now: 0 });
+      const seen = launchedByAimux(on, ran(JSON.stringify({ ...LIMITS, source: 'dt' })), '', [], plain);
+      on('session.id', () => ({ value: 'sess-1' }));
+
+      await $.session.start(START);
+      await clock.settle();
+      expect(seen.runs[0]).toEqual(['aimux', 'status', '--json', '--max-age', '240']);
+
+      await $.session.measure(measure([{ kind: 'five_hour', percentUsed: 100, resetsAt: 'r1' }]));
+      expect(seen.filled).toEqual([]);
+      expect(seen.toasts.at(-1)).toContain('dt is out of its 5-hour window');
+      expect(seen.toasts.at(-1)).toContain('To carry this conversation to main: /exit, then aimux run main --resume sess-1');
+    });
+
+    test('a shell switched with aimux use runs on the profile it chose', async ($, on) => {
+      const clock = mock.clock(on, { now: 0 });
+      launchedByAimux(on, undefined, '', [], { ...plain, AIMUX_PROFILE: 'main', CLAUDE_CONFIG_DIR: '/home/me/.aimux/profiles/main' });
+
+      await $.session.start(START);
+      await clock.settle();
+      expect((await band($)).text).toContain('main');
+      expect(await $.command.run({ ...EXIT, command: 'aimux' }).then((r) => r.text)).toContain('▸ main');
+    });
+  });
+
+  test('stays silent where aimux cannot tell which subscription the session runs on', async ($, on) => {
     const clock = mock.clock(on);
     engineBeneath(on);
-    mock.env(on, {});
+    mock.env(on, { CLAUDE_CONFIG_DIR: '/home/me/.some-other-claude' });
     let runs = 0;
     on('process.run', () => {
       runs++;

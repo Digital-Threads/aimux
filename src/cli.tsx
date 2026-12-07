@@ -20,7 +20,7 @@ import {
   fetchRateLimits, rateLimitProfiles, pickFreestProfile, limitsSnapshot, claudeVersion, versionAtLeast, RENEW_MIN_CLAUDE, fetchServiceStatus, setupTokenWorks, makeSetupToken,
   planContinuation, runWithContinuation, fmtPct, openSplit, posixQuote, baseEnvFor,
   sessionIdFromArgs, codexSessionIdFromArgs, followProcessSession, followCodexSession, keepOpenOnFailure,
-  findTranscript, promptSince, withSessionId, printContinuationArgs,
+  findTranscript, promptSince, withSessionId, printContinuationArgs, setModEverywhere, modIsOn, linkMod, modLink,
   startDashboard, openBrowser, liveData, serveMcp,
   readMemory, exportMemory, memoryOverview, projectDirName,
 } from './core/index.js';
@@ -257,7 +257,9 @@ program
       }
 
       // The spend order rides along: the mod picks where a move goes by it, as aimux does.
-      console.log(JSON.stringify({ ...(await limitsSnapshot(config, maxAge * 1000)), spendOrder: config.spend_order ?? [] }));
+      // `source`: the profile a plain `claude` runs on, for the mod in a session aimux did not start.
+      const source = Object.entries(config.profiles).find(([, p]) => p.is_source && (p.cli ?? 'claude') === 'claude')?.[0];
+      console.log(JSON.stringify({ ...(await limitsSnapshot(config, maxAge * 1000)), spendOrder: config.spend_order ?? [], ...(source && { source }) }));
       return;
     }
 
@@ -595,6 +597,16 @@ program
       // warning before this one runs out, and `/exit` offered once it has. Only in the
       // interactive claude sessions aimux starts.
       const withMod = continuable && runCli === 'claude' && !process.env.AIMUX_NO_MOD && !cliArgs.includes('--bare') && existsSync(MOD_DIR);
+      // With `aimux mod on` the settings load the mod already: a --plugin-dir would load it
+      // twice. Its link follows this aimux, wherever an upgrade put it.
+      const loadedBySettings = withMod && modIsOn(config);
+      if (loadedBySettings) {
+        try {
+          linkMod(MOD_DIR);
+        } catch {
+          // a folder of the person's own at the link: leave it, the mod loads from settings as it is
+        }
+      }
       let launches = 0;
       let lastSince = 0;
 
@@ -611,7 +623,7 @@ program
         const handoff = withMod ? join(getAimuxDir(), 'handoff', `${process.pid}-${launches++}`) : undefined;
         const code = await launchProfile(config, profile, {
           model: options.model,
-          extraArgs: withMod ? ['--plugin-dir', MOD_DIR, ...extraArgs] : extraArgs,
+          extraArgs: withMod && !loadedBySettings ? ['--plugin-dir', MOD_DIR, ...extraArgs] : extraArgs,
           env: withMod && handoff
             ? {
               AIMUX_RUN_PROFILE: profile,
@@ -1033,6 +1045,40 @@ program
   });
 
 program
+  .command('mod')
+  .helpGroup('Setup:')
+  .description('The aimux band in Claude Code: every subscription\'s usage above the prompt, a warning before this one runs out')
+  .addCommand(
+    new Command('on')
+      .description('Show it in every Claude session, not only in the ones aimux run starts')
+      .action(() => {
+        try {
+          const config = requireConfig();
+          setModEverywhere(config, true, MOD_DIR);
+          console.log('✓ The aimux band now loads in every Claude session: new ones, and open ones once restarted.');
+          console.log(`  It is named in ${join(expandHome(config.shared_source), 'settings.json')} (env CLAUDE_CODE_PLUGIN_DIRS). Undo: aimux mod off`);
+        } catch (err) {
+          console.error(`Error: ${(err as Error).message}`);
+          process.exit(1);
+        }
+      }),
+  )
+  .addCommand(
+    new Command('off')
+      .description('Show it only in the sessions aimux run starts')
+      .action(() => {
+        try {
+          const config = requireConfig();
+          setModEverywhere(config, false, MOD_DIR);
+          console.log('✓ The aimux band loads only in the sessions aimux run starts again.');
+        } catch (err) {
+          console.error(`Error: ${(err as Error).message}`);
+          process.exit(1);
+        }
+      }),
+  );
+
+program
   .command('profile')
   .helpGroup('Setup:')
   .description('Manage profiles')
@@ -1401,6 +1447,11 @@ program
       if (leftovers.length > 0) {
         console.log(`\n⚠ ${leftovers.length === 1 ? 'A folder' : 'Folders'} in ~/.aimux/profiles no profile uses (an old login may still be in it):`);
         for (const dir of leftovers) console.log(`    rm -rf ${posixQuote(dir)}`);
+      }
+
+      // `aimux mod on`: the settings name a link; with nothing behind it no session gets the band.
+      if (modIsOn(config) && !existsSync(join(modLink(), '.claude-plugin', 'plugin.json'))) {
+        console.log(`\n⚠ The settings load the aimux band from ${modLink()}, but no mod is there. Fix: aimux mod on`);
       }
 
       if (healthy) {
