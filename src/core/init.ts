@@ -62,9 +62,17 @@ export function detectClaudeDirs(): DetectedDir[] {
     });
   }
 
-  if (claudeDirs.length > 0 && !claudeDirs.some(d => d.isSource)) {
+  const candidates = claudeDirs.filter(d => d.isSource);
+  if (claudeDirs.length > 0 && candidates.length === 0) {
     claudeDirs.sort((a, b) => b.realFileCount - a.realFileCount);
     claudeDirs[0].isSource = true;
+  } else if (candidates.length > 1) {
+    // Several dirs of real files only qualify, but there is one source: ~/.claude, the
+    // one a plain `claude` runs on, else the fullest. The rest become profiles — with
+    // every one a source, init dropped them all.
+    const source = candidates.find(d => d.name === 'main')
+      ?? candidates.sort((a, b) => b.realFileCount - a.realFileCount)[0];
+    for (const d of candidates) d.isSource = d === source;
   }
 
   return claudeDirs;
