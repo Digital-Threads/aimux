@@ -434,6 +434,23 @@ async function fetchClaudeLimits(
   return status ? { status } : { status: null, error: probeError(res.status) };
 }
 
+/** Whether Anthropic takes `token` as a login: yes, no, or null when it could not be asked. */
+export async function setupTokenWorks(token: string, timeoutMs = 15_000): Promise<boolean | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const probe = await fetchClaudeLimits('', false, controller.signal, token);
+    if (probe.status) return true;
+
+    return probe.error === 'auth' ? false : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Probe the ChatGPT usage endpoint codex itself uses. A plain GET — it reports
  *  the windows without running a model, so checking costs no quota. */
 async function fetchCodexLimits(profilePath: string, signal: AbortSignal): Promise<RateLimitProbe> {

@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import type { ProfileConfig } from '../types/index.js';
 import type { AimuxConfig } from '../types/index.js';
 import { getAimuxDir, setAimuxDir } from './paths.js';
-import { parseRateLimitHeaders, parseCodexUsage, pctColor, probeError, rateLimitProfiles, formatResetAt, pickFreestProfile, keychainService, classifyProfile, limitsSnapshot, fetchRateLimits, parseOAuthUsage, renewEnv, versionAtLeast, RENEW_MIN_CLAUDE, fresherLogin, loginEnds, fetchServiceStatus } from './limits.js';
+import { parseRateLimitHeaders, parseCodexUsage, pctColor, probeError, rateLimitProfiles, formatResetAt, pickFreestProfile, keychainService, classifyProfile, limitsSnapshot, fetchRateLimits, parseOAuthUsage, renewEnv, versionAtLeast, RENEW_MIN_CLAUDE, fresherLogin, loginEnds, fetchServiceStatus, setupTokenWorks } from './limits.js';
 
 // Real header keys captured from a live HTTP 200 probe (see plan spike result).
 const REAL = {
@@ -885,5 +885,34 @@ describe('fetchRateLimits — a setup-token profile', () => {
     const probe = await fetchRateLimits({ ...profile, is_source: true }, dir);
     expect(asked.map((a) => a.token)).toEqual(['mine']);
     expect(probe).not.toHaveProperty('setupToken');
+  });
+});
+
+describe('setupTokenWorks', () => {
+  // A token `aimux auth setup-token` took from claude's output is checked before it is
+  // saved: a guess the terminal cut or joined wrong is turned away here.
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('says yes when Anthropic answers with the windows', async () => {
+    let auth = '';
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      auth = (init.headers as Record<string, string>).authorization;
+      return new Response('{}', { status: 200, headers: { 'anthropic-ratelimit-unified-5h-utilization': '0.1' } });
+    });
+
+    expect(await setupTokenWorks('sk-ant-oat01-x')).toBe(true);
+    expect(auth).toBe('Bearer sk-ant-oat01-x');
+  });
+
+  it('says no when the token is turned away', async () => {
+    vi.stubGlobal('fetch', async () => new Response('unauthorized', { status: 401 }));
+
+    expect(await setupTokenWorks('sk-ant-oat01-x')).toBe(false);
+  });
+
+  it('cannot say when Anthropic could not be reached', async () => {
+    vi.stubGlobal('fetch', async () => { throw new TypeError('fetch failed'); });
+
+    expect(await setupTokenWorks('sk-ant-oat01-x')).toBeNull();
   });
 });

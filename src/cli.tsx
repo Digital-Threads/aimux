@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
-import type { AimuxConfig } from './types/index.js';
+import type { AimuxConfig, ProfileConfig } from './types/index.js';
 import type { ProfileUsageSummary, RateLimitProbe, UsageTotals } from './core/index.js';
 import { rmSync, existsSync, cpSync, mkdirSync, appendFileSync, readFileSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -16,7 +16,7 @@ import {
   summarizeUsage, usageReport, parseSinceDuration, totalTokens, warmCompressedRollouts,
   loadProfileEnv, collectApiCredentials, collectProviderCredentials, collectSetupToken, SETUP_TOKEN_ENV, setupTokenAddError, setupTokenUpdateError, inheritedSetupTokenWarning, shellTokenToDrop, PROVIDER_PRESETS, writeProfileDotEnv, mergeProfileDotEnv, checkDotenvPermissions, seedClaudeOnboarding, confirm,
   parseShell, buildSwitchEnv, renderShellExports, renderShellInit,
-  fetchRateLimits, rateLimitProfiles, pickFreestProfile, limitsSnapshot, claudeVersion, versionAtLeast, RENEW_MIN_CLAUDE, fetchServiceStatus,
+  fetchRateLimits, rateLimitProfiles, pickFreestProfile, limitsSnapshot, claudeVersion, versionAtLeast, RENEW_MIN_CLAUDE, fetchServiceStatus, setupTokenWorks, makeSetupToken,
   planContinuation, runWithContinuation, fmtPct, openSplit, posixQuote, baseEnvFor,
   sessionIdFromArgs, followProcessSession, keepOpenOnFailure,
   startDashboard, openBrowser, liveData, serveMcp,
@@ -148,6 +148,23 @@ function topModels(models: Map<string, number>): string {
 // The message never repeats it.
 const TYPED_TOKEN_ERROR = '--token takes no value: a token typed on the command line stays in your shell history. '
   + 'Run the command without it and paste the token when asked (or pipe it in: --token < token.env).';
+
+/**
+ * Makes a setup-token for a profile: `claude setup-token` in this terminal, its token
+ * taken once Anthropic accepts it. Runs in the profile's own config dir once there is
+ * one (a profile still being added has none: then the user's usual claude), and never
+ * with a token the shell already carries.
+ */
+function tokenMaker(name: string, profile: ProfileConfig, profilePath: string): () => Promise<string | null> {
+  return () => {
+    console.log(`Starting claude setup-token. In the browser, sign in with the account '${name}' should run on.`);
+    const env: NodeJS.ProcessEnv = { ...baseEnvFor(profile, profilePath) };
+    if (existsSync(profilePath)) Object.assign(env, adapterFor('claude').configDirEnv(profilePath, profile.is_source === true));
+    delete env[SETUP_TOKEN_ENV];
+
+    return makeSetupToken(env, setupTokenWorks);
+  };
+}
 
 function printUsageTable(summaries: ProfileUsageSummary[]): void {
   const headers = ['PROFILE', 'SESS', 'REQ', 'INPUT', 'CACHE+', 'CACHE', 'OUTPUT', 'TOTAL', 'COST', 'MODELS'];
@@ -987,7 +1004,7 @@ program
           let apiVars: Record<string, string> | undefined;
           let tokenVars: Record<string, string> | undefined;
           if (options.token) {
-            tokenVars = await collectSetupToken();
+            tokenVars = await collectSetupToken({ make: tokenMaker(name, { cli: 'claude', path: '' }, '') });
           } else if (options.provider) {
             // Provider presets are Anthropic-compatible endpoints — they run on the claude
             // CLI. A non-claude --cli would ignore the ANTHROPIC_* env entirely.
@@ -1080,7 +1097,8 @@ program
           if (options.token) {
             const conflict = setupTokenUpdateError(resolved, profile, options);
             if (conflict) throw new Error(conflict);
-            const token = (await collectSetupToken())[SETUP_TOKEN_ENV];
+            const make = tokenMaker(resolved, profile, expandHome(profile.path));
+            const token = (await collectSetupToken({ make }))[SETUP_TOKEN_ENV];
             options.env = [...options.env, `${SETUP_TOKEN_ENV}=${token}`];
           }
 
@@ -1308,7 +1326,7 @@ program
           // claude takes the token ahead of any stored login, so a browser login here
           // would be saved and never used.
           if (profileSetupToken(p, profilePath)) {
-            throw new Error(`'${resolved}' logs in with a setup-token. To replace it: aimux profile update ${resolved} --token. For a browser login instead, drop it first: aimux profile update ${resolved} --unset-env ${SETUP_TOKEN_ENV}`);
+            throw new Error(`'${resolved}' logs in with a setup-token. To replace it: aimux auth setup-token ${resolved}. For a browser login instead, drop it first: aimux profile update ${resolved} --unset-env ${SETUP_TOKEN_ENV}`);
           }
           Object.assign(env, adapter.configDirEnv(profilePath, p.is_source === true));
           const permWarning = checkDotenvPermissions(profilePath);
@@ -1338,6 +1356,32 @@ program
               + ' (Windows Credential Manager, macOS Keychain, Linux Secret Service), which every agy profile of this user shares:'
               + ' signing in or out here does the same for your usual agy.');
           }
+        } catch (err) {
+          console.error(`Error: ${(err as Error).message}`);
+          process.exit(1);
+        }
+      })
+  )
+  .addCommand(
+    new Command('setup-token')
+      .argument('<profile>', 'Profile to log in with a long-lived token')
+      .description('Make a `claude setup-token` token and save it to the profile (a piped token is saved as it is)')
+      .action(async (profile: string) => {
+        try {
+          const config = requireConfig();
+          const resolved = resolveProfile(config, profile);
+          const p = getProfile(config, resolved);
+          const conflict = setupTokenUpdateError(resolved, p, {});
+          if (conflict) throw new Error(conflict);
+
+          const profilePath = expandHome(p.path);
+          const token = (await collectSetupToken({ make: tokenMaker(resolved, p, profilePath), makeFirst: true }))[SETUP_TOKEN_ENV];
+
+          mkdirSync(profilePath, { recursive: true });
+          mergeProfileDotEnv(profilePath, [`${SETUP_TOKEN_ENV}=${token}`], []);
+          seedClaudeOnboarding(profilePath);
+          console.log(`✓ '${resolved}' logs in with the token now. Saved to ${join(profilePath, '.env')} as ${SETUP_TOKEN_ENV} (chmod 600)`);
+          console.log(`  Run: aimux run ${resolved}`);
         } catch (err) {
           console.error(`Error: ${(err as Error).message}`);
           process.exit(1);

@@ -363,11 +363,42 @@ describe('switching and running setup-token profiles', () => {
     expect(auth.stdout).not.toContain(TOKEN_A);
   });
 
+  it('`aimux auth setup-token` saves a piped token to a profile, and tells how to start it', () => {
+    rmSync(seen, { force: true });
+
+    const r = aimux(['auth', 'setup-token', 'plain'], { input: `${TOKEN_B}\n` });
+    expect(r.status, r.stderr).toBe(0);
+    expect(dotenv('plain')).toContain(`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN_B}\n`);
+    expect(statSync(join(profileDir('plain'), '.env')).mode & 0o077).toBe(0);
+    expect(r.stdout).toContain('aimux run plain');
+    expect(r.stdout + r.stderr).not.toContain(TOKEN_B);
+    expect(existsSync(seen)).toBe(false); // a piped token needs no claude
+  });
+
+  it('`aimux auth setup-token main` gives the source profile its token in ~/.claude/.env', () => {
+    expect(aimux(['auth', 'setup-token', 'main'], { input: TOKEN_B }).status).toBe(0);
+    expect(readFileSync(join(home, '.claude', '.env'), 'utf-8')).toContain(`CLAUDE_CODE_OAUTH_TOKEN=${TOKEN_B}`);
+  });
+
+  it('`aimux auth setup-token` refuses a codex profile and a bad token, saving nothing', () => {
+    mkdirSync(join(home, '.codex'));
+    const add = aimux(['profile', 'add', 'cx', '--cli', 'codex', '--no-auth']);
+    expect(add.status, add.stderr).toBe(0);
+    const codex = aimux(['auth', 'setup-token', 'cx'], { input: TOKEN_B });
+    expect(codex.status).toBe(1);
+    expect(codex.stderr).toContain('only with the claude CLI');
+
+    const bad = aimux(['auth', 'setup-token', 'a'], { input: 'nope\n' });
+    expect(bad.status).toBe(1);
+    expect(dotenv('a')).toContain(TOKEN_A);
+  });
+
   it('`aimux auth login` refuses a token profile instead of saving a login claude would never use', () => {
     rmSync(seen, { force: true });
     const r = aimux(['auth', 'login', 'a']);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('logs in with a setup-token');
+    expect(r.stderr).toContain('aimux auth setup-token a');
     expect(existsSync(seen)).toBe(false); // claude was never started
   });
 });

@@ -328,16 +328,37 @@ function readAllStdin(stdin: NodeJS.ReadStream = process.stdin): Promise<string>
 /**
  * Ask for a `claude setup-token` value with no echo, or take it from a pipe
  * (`pbpaste | aimux profile add x --token`, `--token < token.env`), and return the
- * `.env` entry for it.
+ * `.env` entry for it. With `make`, an Enter on its own (or, with `makeFirst`, nothing
+ * at all) makes a new token instead; when that gives none, the token is asked for.
  */
-export async function collectSetupToken(): Promise<Record<string, string>> {
+export async function collectSetupToken(
+  options: { make?: () => Promise<string | null>; makeFirst?: boolean } = {},
+): Promise<Record<string, string>> {
   if (!process.stdin.isTTY) {
     return { [SETUP_TOKEN_ENV]: extractSetupToken(await readAllStdin()) };
   }
 
-  const reader = new StdinLineReader();
+  let reader = new StdinLineReader();
   try {
-    console.log('Paste the token `claude setup-token` printed (input is hidden):');
+    if (options.make) {
+      let answer = '';
+      if (!options.makeFirst) {
+        console.log('Paste the token `claude setup-token` printed, or press Enter to make one now (input is hidden):');
+        answer = await reader.question('  Token: ', true);
+      }
+      if (answer) return { [SETUP_TOKEN_ENV]: extractSetupToken(answer) };
+
+      // claude takes the terminal over: aimux lets go of it first.
+      reader.close();
+      const made = await options.make();
+      if (made) return { [SETUP_TOKEN_ENV]: made };
+
+      reader = new StdinLineReader();
+      console.log('aimux could not take the token from what claude printed. Paste it here (input is hidden):');
+    } else {
+      console.log('Paste the token `claude setup-token` printed (input is hidden):');
+    }
+
     return { [SETUP_TOKEN_ENV]: extractSetupToken(await reader.question('  Token: ', true)) };
   } finally {
     reader.close();
