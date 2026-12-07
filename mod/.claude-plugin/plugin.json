@@ -22,6 +22,13 @@
         "sonnet",
         "haiku"
       ]
+    },
+    "spillSearches": {
+      "type": "boolean",
+      "title": "Searches near a limit",
+      "description": "From 90% of this subscription's 5-hour or weekly window, a search Claude would give an Explore agent runs under the subscription with the most room instead (aimux run <that one> -p), and its answer comes back here. It only reads files: Read, Grep and Glob, no commands, no MCP servers.",
+      "required": false,
+      "default": false
     }
   }
 }

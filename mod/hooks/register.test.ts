@@ -39,6 +39,8 @@ function launchedByAimux(on: On, answer = ran(JSON.stringify(LIMITS)), draft = '
     toasts: [] as string[],
     toastKeys: [] as (string | undefined)[],
     runs: [] as (readonly string[])[],
+    /** What each run was started with beside its argv: its stdin and environment. */
+    inits: [] as ({ stdin?: string; env?: Record<string, string> } | undefined)[],
     filled: [] as string[],
     written: [] as [string, string][],
     notified: [] as string[],
@@ -52,6 +54,7 @@ function launchedByAimux(on: On, answer = ran(JSON.stringify(LIMITS)), draft = '
   mock.env(on, { AIMUX_RUN_PROFILE: 'dt', AIMUX_SELF: '["node","/aimux/dist/cli.js"]', AIMUX_HANDOFF: '/aimux/handoff/1', ...env });
   on('process.run', (_$, e) => {
     seen.runs.push(e.argv);
+    seen.inits.push(e.init);
     return { value: seen.answer };
   });
   on('ui.notify', (_$, e) => {
@@ -579,6 +582,100 @@ describe('aimux mod', () => {
 
       expect(await spawn($, 'opus')).toBe('opus');
       expect(seen.toasts.some((t) => t.includes('subagents'))).toBe(false);
+    });
+  });
+
+  describe('searches near a limit', () => {
+    /** The engine beneath: tools the mod registers, and agents it lets start. */
+    function engineTools(on: On) {
+      const tools: string[] = [];
+      const started: string[] = [];
+      on('tool.register', (_$, e) => {
+        tools.push(e.name);
+        return { value: { tool: `mcp__aimux__${e.name}` } };
+      });
+      on('agent.spawn', (_$, e) => {
+        started.push(e.subagentType);
+        return { model: e.model ?? '', agentId: `a${started.length}` };
+      });
+
+      const spawn = ($: Engine, subagentType: string, more: { background?: boolean } = {}) => $.agent.spawn({
+        tool_use_id: 'toolu_1', prompt: 'where is the config read?', description: 'find config', subagentType,
+        provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: more.background ?? false, fork: false,
+      });
+
+      return { tools, started, spawn };
+    }
+    const nearlySpent = [{ kind: 'five_hour', percentUsed: 92, resetsAt: 'r1' }] as SessionRateLimit[];
+
+    test('send an Explore search to the subscription with room, and run it there read-only', { options: { spillSearches: true } }, async ($, on) => {
+      const clock = mock.clock(on, { now: 0 });
+      const seen = launchedByAimux(on, undefined, '', nearlySpent);
+      const engine = engineTools(on);
+      await $.session.start(START);
+      await clock.settle();
+      expect(engine.tools).toEqual(['spill']);
+
+      const refused = await engine.spawn($, 'Explore');
+      expect(engine.started).toEqual([]);
+      expect(refused.deny).toBe('dt is at 92% of its 5-hour window, so this search runs under the main subscription instead: call mcp__aimux__spill with the same prompt. It reads files only and does not see this conversation, as this agent would not have.');
+      await engine.spawn($, 'Explore');
+      expect(seen.toasts.filter((t) => t.includes('searches run under main'))).toEqual(['dt is at 92% of its 5-hour window: searches run under main until it resets.']);
+
+      seen.answer = ran('The config is read in src/config.ts:12.');
+      const answer = await $.tool.call({ tool: 'mcp__aimux__spill', prompt: 'where is the config read?' });
+      expect(seen.runs.at(-1)).toEqual(['node', '/aimux/dist/cli.js', 'run', 'main', '-p', '--model', 'claude-opus-5-5', '--tools', 'Read,Grep,Glob', '--strict-mcp-config']);
+      expect(seen.inits.at(-1)).toMatchObject({ stdin: 'where is the config read?', env: { AIMUX_NO_MOD: '1' } });
+      expect(answer).toMatchObject({ result: 'The config is read in src/config.ts:12.' });
+    });
+
+    test('a failed run is the tool\'s error, pointing back to the Agent tool', { options: { spillSearches: true } }, async ($, on) => {
+      const clock = mock.clock(on, { now: 0 });
+      const seen = launchedByAimux(on, undefined, '', nearlySpent);
+      engineTools(on);
+      await $.session.start(START);
+      await clock.settle();
+
+      seen.answer = { ...ran('', 1), stderr: 'Error: profile main is logged out\n' };
+      const answer = await $.tool.call({ tool: 'mcp__aimux__spill', prompt: 'where is the config read?' });
+      expect(answer).toMatchObject({ isError: true });
+      expect((answer as { text?: string }).text).toContain('The search under main failed (Error: profile main is logged out): use the Agent tool for it.');
+    });
+
+    test('stay here while this subscription has room, and for a background agent or one of another type', { options: { spillSearches: true } }, async ($, on) => {
+      const clock = mock.clock(on, { now: 0 });
+      const seen = launchedByAimux(on, undefined, '', [{ kind: 'five_hour', percentUsed: 60 }] as SessionRateLimit[]);
+      const engine = engineTools(on);
+      await $.session.start(START);
+      await clock.settle();
+
+      await engine.spawn($, 'Explore');
+      seen.usage = { rateLimits: nearlySpent };
+      await engine.spawn($, 'Explore', { background: true });
+      await engine.spawn($, 'general-purpose');
+      expect(engine.started).toEqual(['Explore', 'Explore', 'general-purpose']);
+    });
+
+    test('are left alone by default, and no tool is added', async ($, on) => {
+      const clock = mock.clock(on, { now: 0 });
+      launchedByAimux(on, undefined, '', nearlySpent);
+      const engine = engineTools(on);
+      await $.session.start(START);
+      await clock.settle();
+
+      await engine.spawn($, 'Explore');
+      expect(engine.tools).toEqual([]);
+      expect(engine.started).toEqual(['Explore']);
+    });
+
+    test('the run aimux starts for one has no mod in it', async ($, on) => {
+      const clock = mock.clock(on, { now: 0 });
+      const seen = launchedByAimux(on, undefined, '', nearlySpent, { AIMUX_NO_MOD: '1' });
+      await $.session.start(START);
+      await clock.settle();
+
+      expect(seen.runs).toEqual([]);
+      expect((await band($)).text).toBe('');
     });
   });
 

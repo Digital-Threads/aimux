@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code';
-import type { EngineInterface, Register, SessionPromptCache, SessionRateLimit } from 'claude-code';
+import type { AgentSpawnInput, EngineInterface, Register, SessionPromptCache, SessionRateLimit, ToolCallResult } from 'claude-code';
 
 import type { Probe, Usage, View } from '../types';
 import { cacheWritePrice } from './prices';
@@ -26,6 +26,10 @@ import { cacheWritePrice } from './prices';
  * the aimux on the PATH, under the profile `aimux use` chose, else the source profile a
  * plain `claude` runs on; a move is then the person's to run, and the mod names it.
  * Where aimux does not answer, or the profile is not known, it stays out of the way.
+ *
+ * Near a limit, "Searches near a limit" in /config sends a search Claude would give an
+ * Explore agent to the subscription with the most room: a `claude -p` there that only
+ * reads files, its answer brought back by the mod's `spill` tool.
  */
 
 const REFRESH_MS = 5 * 60_000;
@@ -479,6 +483,76 @@ function sizeOf(model: string | undefined): number | undefined {
   return at === -1 ? undefined : at;
 }
 
+/** This session's 5-hour or weekly window that is used the most. */
+async function fullestWindow($: EngineInterface): Promise<SessionRateLimit | undefined> {
+  const { rateLimits } = await $.session.usage();
+
+  return rateLimits.filter((w) => w.kind in WINDOW_NAME).sort((a, b) => b.percentUsed - a.percentUsed)[0];
+}
+
+/** The tool a search runs under another subscription through, as the model calls it. */
+const SPILL_TOOL = 'mcp__aimux__spill';
+/** What a spilled search may use: it reads files, nothing else. */
+const SPILL_TOOLS = 'Read,Grep,Glob';
+
+/**
+ * Where a read-only search goes while this subscription is nearly spent: the one a move
+ * would go to, if it has room enough. Undefined while this one has room, or none does.
+ */
+async function spillTarget($: EngineInterface): Promise<{ to: string; window: SessionRateLimit } | undefined> {
+  if (!current || !aimux) return undefined;
+
+  const window = await fullestWindow($);
+  if (!window || window.percentUsed < WARN_AT) return undefined;
+
+  const next = freest(others, current, window.percentUsed);
+  return next && hasRoom(others[next[0]]) ? { to: next[0], window } : undefined;
+}
+
+/**
+ * An Explore agent about to start on a nearly spent subscription is refused, with word to
+ * the model to hand the same task to the spill tool, which runs it under `to`. Only a
+ * plain one from the main conversation: a workflow's, a teammate's or a background one
+ * waits for an answer the tool cannot give it.
+ */
+async function spillSearch($: EngineInterface, e: AgentSpawnInput): Promise<string | undefined> {
+  if (e.subagentType !== 'Explore' || e.workflow || e.isTeammate || e.background || e.parentAgentId) return undefined;
+
+  const spill = await spillTarget($);
+  if (!spill) return undefined;
+
+  const head = `${current} is at ${Math.round(spill.window.percentUsed)}% of its ${windowName(spill.window)} window`;
+  const key = `spill:${spill.window.kind}:${spill.window.resetsAt ?? ''}`;
+  if (!warned.has(key)) {
+    warned.add(key);
+    notice($, `${head}: searches run under ${spill.to} until it resets.`, 20_000, 'guard');
+  }
+
+  return `${head}, so this search runs under the ${spill.to} subscription instead: call ${SPILL_TOOL} with the same prompt. It reads files only and does not see this conversation, as this agent would not have.`;
+}
+
+/**
+ * The spill tool's body: the search, run by aimux under the subscription with room as a
+ * one-off `claude -p` that can only read files, on the model this session runs on (an
+ * Explore agent's own). Its answer is the tool's result. The mod stays out of that run.
+ */
+async function runSpill($: EngineInterface, prompt: unknown): Promise<ToolCallResult> {
+  if (typeof prompt !== 'string' || !prompt.trim()) return { deny: 'Give the whole search task as prompt.' };
+
+  const spill = await spillTarget($);
+  if (!spill) return { deny: 'No other subscription is needed or has room now: use the Agent tool for this search.' };
+
+  const argv = [...aimux!, 'run', spill.to, '-p', '--model', await $.session.model(), '--tools', SPILL_TOOLS, '--strict-mcp-config'];
+  try {
+    const { exitCode, stdout, stderr } = await $.process.run(argv, { stdin: prompt, timeoutMs: 600_000, env: { AIMUX_NO_MOD: '1' } });
+    if (exitCode !== 0) return { deny: `The search under ${spill.to} failed (${stderr.trim().split('\n').pop() || `exit ${exitCode}`}): use the Agent tool for it.` };
+
+    return { result: stdout, content: [{ type: 'text', text: stdout }] };
+  } catch {
+    return { deny: `The search under ${spill.to} did not finish in ten minutes: use the Agent tool for it.` };
+  }
+}
+
 /**
  * A subagent or workflow agent about to start while this subscription is nearly spent:
  * a big workflow would take the rest of the window. Said once per window; with a smaller
@@ -487,8 +561,7 @@ function sizeOf(model: string | undefined): number | undefined {
 async function guardSpawn($: EngineInterface, model: string | undefined, budgetModel: string): Promise<string | undefined> {
   if (!current) return undefined;
 
-  const { rateLimits } = await $.session.usage();
-  const window = rateLimits.filter((w) => w.kind in WINDOW_NAME).sort((a, b) => b.percentUsed - a.percentUsed)[0];
+  const window = await fullestWindow($);
   if (!window || window.percentUsed < WARN_AT) return undefined;
 
   const asked = sizeOf(model);
@@ -517,8 +590,13 @@ async function agreeToMove($: EngineInterface) {
 
 export const register: Register = (on, options) => {
   const budgetModel = typeof options.budgetModel === 'string' ? options.budgetModel : 'off';
+  const spillSearches = options.spillSearches === true;
 
   on('session.start', async ($, e, next) => {
+    // A run aimux starts for the mod itself (a spilled search), or one the person ran
+    // with AIMUX_NO_MOD: no mod there, even where the settings load it.
+    if (await $.env.get('AIMUX_NO_MOD')) return next(e);
+
     const launched = await $.env.get('AIMUX_RUN_PROFILE');
     const self = await $.env.get('AIMUX_SELF');
     handoff = await $.env.get('AIMUX_HANDOFF');
@@ -536,6 +614,17 @@ export const register: Register = (on, options) => {
 
     if (aimux) {
       await $.command.register({ name: 'aimux', description: 'How much of every subscription is used, and when each resets' });
+      if (spillSearches) {
+        await $.tool.register({
+          name: 'spill',
+          title: 'Search under another subscription',
+          description: 'Runs a read-only search task, the one an Explore agent was refused because this subscription is nearly spent, under another subscription that has room, and returns its answer. It can read, grep and glob files; it cannot change anything, run commands or see this conversation, so the prompt must hold everything the task needs. Use it only when an Explore agent was refused with word to call it.',
+          inputSchema: { type: 'object', properties: { prompt: { type: 'string', description: 'The whole search task, as the Explore agent would have been given it.' } }, required: ['prompt'] },
+          isDeferred: false,
+          isReadOnly: true,
+          isConcurrencySafe: true,
+        });
+      }
 
       // In a pane of `aimux split`: the border names the subscription, a moved session's new one too.
       pane = await $.env.get('TMUX_PANE');
@@ -598,13 +687,18 @@ export const register: Register = (on, options) => {
   });
 
   // A fork keeps its parent's model, and a resumed agent its own: only a new agent is
-  // guarded.
+  // guarded. A search near a limit runs under another subscription, where that is on.
   on('agent.spawn', async ($, e, next) => {
     if (e.fork || e.resume) return next(e);
+
+    const spilled = spillSearches ? await spillSearch($, e) : undefined;
+    if (spilled) return { deny: spilled };
 
     const smaller = await guardSpawn($, e.model ?? e.parentModel, budgetModel);
     return next(smaller ? { ...e, model: smaller } : e);
   });
+
+  on('tool.run', { tool: SPILL_TOOL }, async ($, e) => runSpill($, (e as { prompt?: unknown }).prompt));
 
   on('session.state', async ($, e, next) => {
     const state = e.status === 'waiting' && e.waitingFor === 'permission prompt' ? 'needs your OK' : STATE_WORDS[e.status];
