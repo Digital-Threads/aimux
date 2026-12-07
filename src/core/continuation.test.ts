@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AimuxConfig } from '../types/index.js';
 import type { RateLimitProbe } from './limits.js';
-import { continuationArgs, planContinuation, runWithContinuation, sessionIdFromArgs, type ContinuationPlan, type RunDeps } from './continuation.js';
+import { codexContinuationArgs, codexSessionIdFromArgs, continuationArgs, planContinuation, runWithContinuation, sessionIdFromArgs, type ContinuationPlan, type RunDeps } from './continuation.js';
 
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'aimux-continue-')); });
@@ -129,6 +129,85 @@ describe('planContinuation — which session', () => {
     writeSession('older', quotaHit);
     const plan = await planContinuation(config(), 'work', { since }, async () => status(10, 10));
     expect(plan?.sessionId).toBe('older');
+  });
+});
+
+describe('planContinuation — codex', () => {
+  const ID = '01a24ecc-b555-77d1-9788-8df5a18ae4f9';
+  const codexSource = () => join(root, 'codex');
+
+  // Two codex subscriptions sharing the source's sessions/, as aimux links them.
+  function codexConfig(): AimuxConfig {
+    const base = config();
+    mkdirSync(join(codexSource(), 'sessions', '2026', '12', '07'), { recursive: true });
+    for (const name of ['cx', 'cx2']) {
+      mkdirSync(profileDir(name), { recursive: true });
+      writeFileSync(join(profileDir(name), 'auth.json'), '{}');
+      symlinkSync(join(codexSource(), 'sessions'), join(profileDir(name), 'sessions'));
+      base.profiles[name] = { cli: 'codex', path: profileDir(name) };
+    }
+    return base;
+  }
+
+  const rolloutWith = (rateLimits: unknown) => writeFileSync(
+    join(codexSource(), 'sessions', '2026', '12', '07', `rollout-2026-12-07T08-39-28-${ID}.jsonl`),
+    [
+      { timestamp: '2026-12-07T05:00:00.000Z', type: 'session_meta', payload: { id: ID, source: 'cli' } },
+      { timestamp: new Date().toISOString(), type: 'event_msg', payload: { type: 'token_count', info: null, rate_limits: rateLimits } },
+    ].map((r) => JSON.stringify(r)).join('\n') + '\n',
+  );
+  const spent = { primary: { used_percent: 100, window_minutes: 10080, resets_at: FAR_FUTURE }, secondary: null, credits: null, rate_limit_reached_type: 'rate_limit_reached' };
+
+  it('offers another codex subscription — never a claude one — for a codex session that ran out', async () => {
+    const cfg = codexConfig();
+    rolloutWith(spent);
+    const probed: string[] = [];
+    const probe = async (_p: unknown, path: string) => { probed.push(path); return status(10, 20); };
+
+    const plan = await planContinuation(cfg, 'cx', { since: 0 }, probe);
+
+    expect(plan?.sessionId).toBe(ID);
+    expect(plan?.hit.rateLimitType).toBe('seven_day');
+    expect(plan?.next?.profile).toBe('cx2');
+    expect(probed).toEqual([profileDir('cx2')]);
+  });
+
+  it('checks the session the launch followed', async () => {
+    const cfg = codexConfig();
+    rolloutWith(spent);
+    const plan = await planContinuation(cfg, 'cx', { id: ID, since: 0 }, async () => status(10, 20));
+    expect(plan?.sessionId).toBe(ID);
+  });
+
+  it('offers nothing for a codex session with room', async () => {
+    const cfg = codexConfig();
+    rolloutWith({ ...spent, primary: { ...spent.primary, used_percent: 30 }, rate_limit_reached_type: null });
+    let calls = 0;
+    const plan = await planContinuation(cfg, 'cx', { since: 0 }, async () => { calls++; return status(0, 0); });
+    expect(plan).toBeNull();
+    expect(calls).toBe(0);
+  });
+});
+
+describe('codexContinuationArgs', () => {
+  const ID = '01a24ecc-b555-77d1-9788-8df5a18ae4f9';
+
+  it('resumes the session with the flags it was started with', () => {
+    expect(codexContinuationArgs([], ID)).toEqual(['resume', ID]);
+    expect(codexContinuationArgs(['--yolo', '-c', 'model_reasoning_effort=high'], ID))
+      .toEqual(['resume', ID, '--yolo', '-c', 'model_reasoning_effort=high']);
+  });
+
+  it('drops whatever picked the old session, and the opening prompt', () => {
+    expect(codexContinuationArgs(['resume', '01a20000-0000-7000-8000-000000000000', '--yolo'], ID)).toEqual(['resume', ID, '--yolo']);
+    expect(codexContinuationArgs(['resume', '--last'], ID)).toEqual(['resume', ID]);
+    expect(codexContinuationArgs(['fix the failing test', '--yolo'], ID)).toEqual(['resume', ID, '--yolo']);
+  });
+
+  it('reads the session a codex launch names', () => {
+    expect(codexSessionIdFromArgs(['resume', ID])).toBe(ID);
+    expect(codexSessionIdFromArgs(['resume', '--last'])).toBeUndefined();
+    expect(codexSessionIdFromArgs(['--yolo'])).toBeUndefined();
   });
 });
 
@@ -284,6 +363,16 @@ describe('runWithContinuation', () => {
 
     // Whatever picked the old session is dropped each time; only the new --resume decides.
     expect(seen.launches).toEqual([['work', ['-c']], ['spare', ['--resume', 'abc']], ['third', ['--resume', 'abc']]]);
+  });
+
+  it('carries a codex session over with codex\'s own resume, and names codex when none has room', async () => {
+    const { seen, deps } = scripted([{ sessionId: 'abc', hit: HIT, next: room('cx2') }, { sessionId: 'abc', hit: HIT, next: null }]);
+
+    await runWithContinuation('cx', ['--yolo'], true, deps, 'codex');
+
+    expect(seen.asked[0]).toContain('Continue this session on cx2 (5h 10%, 7d 20%)? [Y/n]');
+    expect(seen.launches).toEqual([['cx', ['--yolo']], ['cx2', ['resume', 'abc', '--yolo']]]);
+    expect(seen.said.join('\n')).toContain('no other codex subscription has room right now');
   });
 
   it('never looks for a limit when the launch has no conversation to carry on', async () => {

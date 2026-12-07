@@ -1,6 +1,8 @@
 import type { AimuxConfig, ProfileConfig } from '../types/index.js';
+import { join } from 'node:path';
 import { getProfile } from './config.js';
 import { expandHome } from './paths.js';
+import { codexQuotaHit, findRollout, rolloutId, rolloutTouchedSince } from './codexMarkers.js';
 import {
   fetchRateLimits, fmtPct, formatResetAt, pickFreestProfile, rateLimitProfiles,
   type RateLimitProbe, type RateLimitStatus,
@@ -10,36 +12,35 @@ import { findTranscript, sessionQuotaHit, sessionTouchedSince, type QuotaHit } f
 export interface ContinuationPlan {
   sessionId: string;
   hit: QuotaHit;
-  /** The freest other claude subscription, or null when none has room. */
+  /** The freest other subscription of the same CLI, or null when none has room. */
   next: { profile: string; status: RateLimitStatus } | null;
 }
 
 /**
- * After an interactive claude session exits: did it stop because its subscription ran
- * out, and if so, where can it carry on?
+ * After an interactive claude or codex session exits: did it stop because its
+ * subscription ran out, and if so, where can it carry on?
  *
- * The transcript is shared, so the same session resumes under any profile — only the
- * login changes. Detection is local (Claude Code records the exhausted window in the
- * transcript), so an ordinary exit costs no network; only a real hit probes the other
- * profiles to rank them.
+ * Sessions are shared (claude's `projects/`, codex's `sessions/`), so the same session
+ * resumes under any profile of that CLI — only the login changes. Detection is local
+ * (each CLI records the spent window in the session's own file), so an ordinary exit
+ * costs no network; only a real hit probes the other profiles to rank them.
  */
 export async function planContinuation(
   config: AimuxConfig,
   profileName: string,
-  /** The session this launch ended on, when aimux knows it (followed from claude's own
-   *  record of the process, or named in the args); otherwise the one this profile wrote
-   *  to since `since`. */
+  /** The session this launch ended on, when aimux knows it (followed from the running
+   *  process, or named in the args); otherwise the one written to since `since`. */
   session: { id?: string; since: number },
   probe: (profile: ProfileConfig, profilePath: string) => Promise<RateLimitProbe> = fetchRateLimits,
   now: number = Date.now(),
 ): Promise<ContinuationPlan | null> {
   const profile = getProfile(config, profileName);
-  if ((profile.cli ?? 'claude') !== 'claude') return null;
-
-  const sessionId = session.id ?? sessionTouchedSince(config, expandHome(profile.path), session.since);
-  const transcript = sessionId ? findTranscript(config, sessionId) : null;
-  const hit = transcript ? sessionQuotaHit(transcript) : null;
-  if (!sessionId || !hit) return null;
+  const cli = profile.cli ?? 'claude';
+  const found = cli === 'claude' ? claudeSession(config, profile, session)
+    : cli === 'codex' ? codexSession(profile, session)
+      : null;
+  if (!found) return null;
+  const { sessionId, hit } = found;
 
   // The hit was left by an earlier run — the session was continued here after it and
   // nobody has replied since. This profile did not run out.
@@ -50,7 +51,7 @@ export async function planContinuation(
   if (hit.resetsAt !== undefined && hit.resetsAt <= now) return null;
 
   const others = rateLimitProfiles(config.profiles)
-    .filter((name) => name !== profileName && (config.profiles[name].cli ?? 'claude') === 'claude');
+    .filter((name) => name !== profileName && (config.profiles[name].cli ?? 'claude') === cli);
   const probes = new Map(await Promise.all(others.map(async (name) => {
     const p = config.profiles[name];
     return [name, await probe(p, expandHome(p.path))] as const;
@@ -60,6 +61,21 @@ export async function planContinuation(
   const status = freest ? probes.get(freest)?.status : null;
 
   return { sessionId, hit, next: freest && status ? { profile: freest, status } : null };
+}
+
+function claudeSession(config: AimuxConfig, profile: ProfileConfig, session: { id?: string; since: number }) {
+  const sessionId = session.id ?? sessionTouchedSince(config, expandHome(profile.path), session.since);
+  const transcript = sessionId ? findTranscript(config, sessionId) : null;
+  const hit = transcript ? sessionQuotaHit(transcript) : null;
+  return sessionId && hit ? { sessionId, hit } : null;
+}
+
+function codexSession(profile: ProfileConfig, session: { id?: string; since: number }) {
+  const sessions = join(expandHome(profile.path), 'sessions');
+  const rollout = session.id ? findRollout(sessions, session.id) : rolloutTouchedSince(sessions, session.since);
+  const sessionId = rollout ? rolloutId(rollout) : undefined;
+  const hit = rollout ? codexQuotaHit(rollout) : null;
+  return sessionId && hit ? { sessionId, hit } : null;
 }
 
 // The flags that choose which session claude opens. A continuation replaces them with
@@ -118,6 +134,24 @@ export function continuationArgs(original: string[], sessionId: string): string[
   return [...kept, '--resume', sessionId];
 }
 
+/** The session a codex launch names: `resume <id>`. */
+export function codexSessionIdFromArgs(args: string[]): string | undefined {
+  return args[0] === 'resume' && args[1] && UUID.test(args[1]) ? args[1] : undefined;
+}
+
+/**
+ * The args to carry a codex session over: `resume <id>`, then the user's own flags —
+ * codex takes its session flags after `resume` as well. Whatever picked the old session
+ * (`resume <id>`, `--last`, `--all`) is dropped, and so is an opening prompt.
+ */
+export function codexContinuationArgs(original: string[], sessionId: string): string[] {
+  let rest = original;
+  if (rest[0] === 'resume') rest = rest[1] && !rest[1].startsWith('-') ? rest.slice(2) : rest.slice(1);
+  else if (rest[0] && !rest[0].startsWith('-')) rest = rest.slice(1);
+
+  return ['resume', sessionId, ...rest.filter((a) => a !== '--last' && a !== '--all')];
+}
+
 /** One launch of the CLI: how it exited and which session it ended on. */
 export interface LaunchResult {
   code: number;
@@ -154,15 +188,17 @@ function describeWindow(rateLimitType: string | undefined): string {
  * carry that same session over to the subscription with the most room — asking first,
  * unless the person already agreed inside claude. Returns the last launch's exit code.
  *
- * `continuable`: an interactive claude session. A subcommand or `-p` run has no
- * conversation to carry on, and without a terminal there is nobody to ask.
+ * `continuable`: an interactive claude or codex session. A subcommand or `-p` run has
+ * no conversation to carry on, and without a terminal there is nobody to ask.
  */
 export async function runWithContinuation(
   profile: string,
   cliArgs: string[],
   continuable: boolean,
   deps: RunDeps,
+  cli = 'claude',
 ): Promise<number> {
+  const carry = cli === 'codex' ? codexContinuationArgs : continuationArgs;
   let current = profile;
   deps.prepare(current);
   let run = await deps.launch(current, cliArgs);
@@ -177,7 +213,7 @@ export async function runWithContinuation(
       deps.say(`\nContinuing this session on ${run.moveAgreed}, as you chose.`);
       current = run.moveAgreed;
       deps.prepare(current);
-      run = await deps.launch(current, continuationArgs(cliArgs, run.sessionId));
+      run = await deps.launch(current, carry(cliArgs, run.sessionId));
       continue;
     }
 
@@ -197,7 +233,7 @@ export async function runWithContinuation(
     const resets = plan.hit.resetsAt ? ` (resets ${formatResetAt(plan.hit.resetsAt)})` : '';
     const hitLine = `\n⚠ ${current} hit its ${describeWindow(plan.hit.rateLimitType)} limit${resets}`;
     if (!plan.next) {
-      deps.say(`${hitLine}, and no other claude subscription has room right now.`);
+      deps.say(`${hitLine}, and no other ${cli} subscription has room right now.`);
       break;
     }
 
@@ -211,7 +247,7 @@ export async function runWithContinuation(
 
     current = plan.next.profile;
     deps.prepare(current);
-    run = await deps.launch(current, continuationArgs(cliArgs, plan.sessionId));
+    run = await deps.launch(current, carry(cliArgs, plan.sessionId));
   }
 
   return run.code;

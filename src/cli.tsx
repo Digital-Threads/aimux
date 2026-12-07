@@ -18,7 +18,7 @@ import {
   parseShell, buildSwitchEnv, renderShellExports, renderShellInit,
   fetchRateLimits, rateLimitProfiles, pickFreestProfile, limitsSnapshot, claudeVersion, versionAtLeast, RENEW_MIN_CLAUDE, fetchServiceStatus, setupTokenWorks, makeSetupToken,
   planContinuation, runWithContinuation, fmtPct, openSplit, posixQuote, baseEnvFor,
-  sessionIdFromArgs, followProcessSession, keepOpenOnFailure,
+  sessionIdFromArgs, codexSessionIdFromArgs, followProcessSession, followCodexSession, keepOpenOnFailure,
   startDashboard, openBrowser, liveData, serveMcp,
   readMemory, exportMemory, memoryOverview, projectDirName,
 } from './core/index.js';
@@ -547,28 +547,30 @@ program
         if (tokenWarning) console.error(`\x1b[33m⚠ ${tokenWarning}\x1b[0m`);
       };
 
-      // A session whose subscription ran out can carry on under another one: the
-      // transcript is shared, only the login changes. Interactive claude sessions only —
-      // a subcommand or `-p` run has no conversation to continue, and without a TTY there
-      // is nobody to ask.
-      const continuable = (config.profiles[profileName].cli ?? 'claude') === 'claude'
-        && !launchingSubcommand
-        && !cliArgs.some((a) => a === '-p' || a === '--print')
-        && isatty(0);
+      // A session whose subscription ran out can carry on under another one of the same
+      // CLI: sessions are shared, only the login changes. Interactive claude and codex
+      // sessions only — a subcommand or `-p` run has no conversation to continue, and
+      // without a TTY there is nobody to ask.
+      const runCli = config.profiles[profileName].cli ?? 'claude';
+      const continuable = isatty(0) && (
+        runCli === 'claude' ? !launchingSubcommand && !cliArgs.some((a) => a === '-p' || a === '--print')
+          : runCli === 'codex' ? !launchingSubcommand || cliArgs[0] === 'resume'
+            : false);
 
       // The Claude Code mod (mod/): every subscription's usage on the status line, a
       // warning before this one runs out, and `/exit` offered once it has. Only in the
-      // interactive sessions aimux starts.
-      const withMod = continuable && !process.env.AIMUX_NO_MOD && !cliArgs.includes('--bare') && existsSync(MOD_DIR);
+      // interactive claude sessions aimux starts.
+      const withMod = continuable && runCli === 'claude' && !process.env.AIMUX_NO_MOD && !cliArgs.includes('--bare') && existsSync(MOD_DIR);
       let launches = 0;
 
       // Run one claude and learn which session it ended on — from claude's own record of
       // the process, which follows /clear and /resume, so a continuation never picks up a
-      // session another terminal runs under the same profile. Without that record: the id
-      // the args name, then (in planContinuation) the transcript this profile wrote last.
+      // session another terminal runs under the same profile (codex: the rollout the
+      // process holds open). Without that record: the id the args name, then (in
+      // planContinuation) the session file written last.
       // `moveAgreed`: the person already said yes inside claude, by running the mod's /exit.
       const launch = async (profile: string, extraArgs: string[]) => {
-        let follower: ReturnType<typeof followProcessSession> | undefined;
+        let follower: { current: () => string | undefined; stop: () => void } | undefined;
         const since = Date.now();
         const handoff = withMod ? join(getAimuxDir(), 'handoff', `${process.pid}-${launches++}`) : undefined;
         const code = await launchProfile(config, profile, {
@@ -583,13 +585,18 @@ program
             }
             : undefined,
           onSpawn: continuable
-            ? (pid) => { follower = followProcessSession(expandHome(config.profiles[profile].path), pid); }
+            ? (pid) => {
+              follower = runCli === 'codex'
+                ? followCodexSession(pid)
+                : followProcessSession(expandHome(config.profiles[profile].path), pid);
+            }
             : undefined,
         });
         follower?.stop();
 
         const agreed = handoff ? takeHandoff(handoff, config, profile) : undefined;
-        return { code, since, moveAgreed: agreed?.to, moveAnytime: agreed?.anytime, sessionId: follower?.current() ?? sessionIdFromArgs(extraArgs) };
+        const named = runCli === 'codex' ? codexSessionIdFromArgs(extraArgs) : sessionIdFromArgs(extraArgs);
+        return { code, since, moveAgreed: agreed?.to, moveAnytime: agreed?.anytime, sessionId: follower?.current() ?? named };
       };
 
       const exitCode = await runWithContinuation(profileName, cliArgs, continuable, {
@@ -598,7 +605,7 @@ program
         plan: (name, session) => planContinuation(config, name, session),
         ask: askYes,
         say: (line) => console.error(line),
-      });
+      }, runCli);
 
       process.exit(exitCode);
     } catch (err) {
