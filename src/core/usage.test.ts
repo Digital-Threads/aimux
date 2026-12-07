@@ -492,6 +492,57 @@ describe('usageReport', () => {
     }
   });
 
+  it('counts a session that worked in several folders as one session in a chart column, as in the whole period', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at(15, 12)));
+    try {
+      writeProfileSession('work', 'session-a', 1000);
+      writeTranscript('-shop', 'session-a', [
+        line('session-a', 'r1', at(14, 9), '/shop', 'opus', 100),
+        line('session-a', 'r2', at(14, 10), '/shop-wt', 'opus', 50),
+      ]);
+
+      const report = usageReport(makeConfig(), { chartDetails: true });
+
+      expect(report.sessions.map((r) => [r.sessionId, r.outputTokens])).toEqual([['session-a', 150]]);
+      expect(report.chart?.details['2026-05-14'].sessions.map((r) => [r.sessionId, r.outputTokens])).toEqual([['session-a', 150]]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('says what each chart column spent by effort and on cache misses, not the whole period', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at(15, 12)));
+    try {
+      writeProfileSession('work', 'session-a', 1000);
+      const request = (id: string, when: string, effort: string, miss?: [string, number]) => {
+        const usage = { input_tokens: 10, output_tokens: 10, cache_creation_input_tokens: miss?.[1] ?? 0 };
+
+        return {
+          ...line('session-a', id, when, '/shop', 'claude-opus-4-7', 10),
+          effort,
+          message: {
+            id: `msg-${id}`, model: 'claude-opus-4-7', usage,
+            ...(miss && { diagnostics: { cache_miss_reason: { type: miss[0], cache_missed_input_tokens: miss[1] } } }),
+          },
+        };
+      };
+      writeTranscript('-shop', 'session-a', [
+        request('r1', at(13, 9), 'high', ['system_changed', 1000]),
+        request('r2', at(14, 9), 'xhigh'),
+      ]);
+
+      const report = usageReport(makeConfig(), { chartDetails: true });
+
+      expect(report.efforts.map((e) => e.effort).sort()).toEqual(['high', 'xhigh']);
+      expect(report.chart?.details['2026-05-13'].efforts.map((e) => e.effort)).toEqual(['high']);
+      expect(report.chart?.details['2026-05-13'].cacheMisses.map((m) => m.cause)).toEqual(['system_changed']);
+      expect(report.chart?.details['2026-05-14'].efforts.map((e) => e.effort)).toEqual(['xhigh']);
+      expect(report.chart?.details['2026-05-14'].cacheMisses).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('spreads the spend over the days it happened on, per profile', () => {
     twoSessions();
     const days = usageReport(makeConfig()).days.map((d) => [d.day, d.profile, d.requests, d.outputTokens]);

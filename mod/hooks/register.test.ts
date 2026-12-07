@@ -556,6 +556,20 @@ describe('aimux mod', () => {
       expect(seen.toasts.filter((t) => t.includes('new subagents run on sonnet'))).toEqual(['dt is at 92% of its 5-hour window: new subagents run on sonnet until it resets.']);
     });
 
+    test('go by aimux\'s reading of this subscription before a response has reported its own', { options: { budgetModel: 'sonnet' } }, async ($, on) => {
+      mock.clock(on, { now: 0 });
+      const dtNearlySpent = { ...LIMITS, profiles: { ...LIMITS.profiles, dt: { cli: 'claude', status: { fiveHourPct: 92, weeklyPct: 12, fiveHourResetsAt: 3 * HOUR + 28 } } } };
+      const seen = launchedByAimux(on, ran(JSON.stringify(dtNearlySpent)));
+      const spawn = agentsBeneath(on);
+      await $.session.start(START);
+
+      // An agent the session's first response starts: no response has reported the windows yet.
+      expect(await spawn($, 'opus')).toBe('sonnet');
+      seen.usage = { rateLimits: [{ kind: 'five_hour', percentUsed: 92.4, resetsAt: new Date(3 * HOUR).toISOString() }] as SessionRateLimit[] };
+      expect(await spawn($, 'opus')).toBe('sonnet');
+      expect(seen.toasts.filter((t) => t.includes('new subagents run on sonnet'))).toEqual(['dt is at 92% of its 5-hour window: new subagents run on sonnet until it resets.']);
+    });
+
     test('keep a model already smaller than the one chosen', { options: { budgetModel: 'sonnet' } }, async ($, on) => {
       mock.clock(on, { now: 0 });
       launchedByAimux(on, undefined, '', nearlySpent);
@@ -628,6 +642,30 @@ describe('aimux mod', () => {
       expect(seen.runs.at(-1)).toEqual(['node', '/aimux/dist/cli.js', 'run', 'main', '-p', '--model', 'claude-opus-5-5', '--tools', 'Read,Grep,Glob', '--permission-mode', 'default', '--strict-mcp-config', '--no-session-persistence']);
       expect(seen.inits.at(-1)).toMatchObject({ stdin: 'where is the config read?', env: { AIMUX_NO_MOD: '1' } });
       expect(answer).toMatchObject({ result: 'The config is read in src/config.ts:12.' });
+    });
+
+    test('wait for the first reading of the other subscriptions when a search comes before it', { options: { spillSearches: true } }, async ($, on) => {
+      mock.clock(on, { now: 0 });
+      launchedByAimux(on, undefined, '', nearlySpent);
+      const engine = engineTools(on);
+      await $.session.start(START);
+
+      // The clock has not run: the reading session.start put on a timer has not started.
+      const refused = await engine.spawn($, 'Explore');
+      expect(engine.started).toEqual([]);
+      expect(refused.deny).toContain('so this search runs under the main subscription instead');
+    });
+
+    test('go by aimux\'s reading of this subscription for a search in the session\'s first response', { options: { spillSearches: true } }, async ($, on) => {
+      mock.clock(on, { now: 0 });
+      const dtNearlySpent = { ...LIMITS, profiles: { ...LIMITS.profiles, dt: { cli: 'claude', status: { fiveHourPct: 92, weeklyPct: 12, fiveHourResetsAt: 3 * HOUR } } } };
+      launchedByAimux(on, ran(JSON.stringify(dtNearlySpent)));
+      const engine = engineTools(on);
+      await $.session.start(START);
+
+      const refused = await engine.spawn($, 'Explore');
+      expect(engine.started).toEqual([]);
+      expect(refused.deny).toContain('dt is at 92% of its 5-hour window, so this search runs under the main subscription instead');
     });
 
     test('a failed run is the tool\'s error, pointing back to the Agent tool', { options: { spillSearches: true } }, async ($, on) => {

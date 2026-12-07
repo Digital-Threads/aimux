@@ -577,7 +577,7 @@ export interface UsageReport extends UsageBreakdown, CostCauses {
   chart?: {
     unit: 'hour' | 'day' | 'week' | 'month';
     keys: string[];
-    details: Record<string, UsageBreakdown>;
+    details: Record<string, UsageBreakdown & CostCauses>;
   };
 }
 
@@ -623,6 +623,7 @@ export function usageReport(config: AimuxConfig, options: UsageOptions & { top?:
   });
   const overall = newBreakdown();
   const columns = new Map<string, typeof overall>();
+  const columnRecords = new Map<string, UsageRecord[]>();
 
   const slice = <K, T extends UsageSlice>(map: Map<K, T>, key: K, make: () => T): T => {
     let found = map.get(key);
@@ -684,8 +685,10 @@ export function usageReport(config: AimuxConfig, options: UsageOptions & { top?:
       if (!group) {
         group = newBreakdown();
         columns.set(key, group);
+        columnRecords.set(key, []);
       }
-      addBreakdown(group, JSON.stringify([who, rec.project, rec.sessionId]));
+      addBreakdown(group, rec.sessionId);
+      columnRecords.get(key)!.push(rec);
     }
 
     if (rec.background) touched.push(profile.background);
@@ -723,7 +726,7 @@ export function usageReport(config: AimuxConfig, options: UsageOptions & { top?:
     ...rank(overall),
     ...(options.chartDetails && { chart: {
       unit, keys: [...columnOf.values()],
-      details: Object.fromEntries([...columns].map(([key, group]) => [key, rank(group)])),
+      details: Object.fromEntries([...columns].map(([key, group]) => [key, { ...rank(group), ...costCauses(columnRecords.get(key)!) }])),
     } }),
     ...costCauses(records),
   };

@@ -56,7 +56,8 @@ All notable changes to this project are documented here. The format is based on
   can't be taken from the screen (no `script`, as on Windows), it is asked for.
 - **`aimux usage --web`** opens the chosen profile and period as a report in the browser
   (`--no-open` prints the address). Select a chart column, or step with the arrow keys,
-  to see which models, projects and sessions it came from.
+  to see which models, projects and sessions it came from, at what effort, and what its
+  cache misses cost.
 - **`aimux status --watch`** shows, under the table, where each 5-hour and weekly window
   is heading at the current pace, from the same readings as the table.
 - **`aimux split` panes** name the subscription their session runs on now, and relabel

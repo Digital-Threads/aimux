@@ -487,8 +487,28 @@ function sizeOf(model: string | undefined): number | undefined {
 /** This session's 5-hour or weekly window that is used the most. */
 async function fullestWindow($: EngineInterface): Promise<SessionRateLimit | undefined> {
   const { rateLimits } = await $.session.usage();
+  const windows = rateLimits.filter((w) => w.kind in WINDOW_NAME);
 
-  return rateLimits.filter((w) => w.kind in WINDOW_NAME).sort((a, b) => b.percentUsed - a.percentUsed)[0];
+  // No response has reported them yet: an agent the session's first response starts
+  // comes before that. aimux's reading of this subscription says the same.
+  if (windows.length === 0 && current) {
+    if (fetchedAt === undefined) await fetchOthers($, 240);
+
+    const status = others[current]?.status;
+    const iso = (ms: number | undefined) => (ms === undefined ? undefined : new Date(ms).toISOString());
+    if (typeof status?.fiveHourPct === 'number') windows.push({ kind: 'five_hour', percentUsed: status.fiveHourPct, resetsAt: iso(status.fiveHourResetsAt) });
+    if (typeof status?.weeklyPct === 'number') windows.push({ kind: 'seven_day', percentUsed: status.weeklyPct, resetsAt: iso(status.weeklyResetsAt) });
+  }
+
+  return windows.sort((a, b) => b.percentUsed - a.percentUsed)[0];
+}
+
+/** A window as the notices already given name it: its kind and its reset to the minute,
+ *  so aimux's reading and a response's own name the same window alike. */
+function windowKey(w: SessionRateLimit): string {
+  const at = parseTime(w.resetsAt);
+
+  return `${w.kind}:${at !== undefined && !Number.isNaN(at) ? Math.round(at / 60_000) : w.resetsAt ?? ''}`;
 }
 
 /** The tool a search runs under another subscription through, as the model calls it. */
@@ -505,6 +525,10 @@ async function spillTarget($: EngineInterface): Promise<{ to: string; window: Se
 
   const window = await fullestWindow($);
   if (!window || window.percentUsed < WARN_AT) return undefined;
+
+  // A search in a session's first seconds comes before the reading session.start put on
+  // a timer: wait for it, or the search stays here only because nothing was read yet.
+  if (fetchedAt === undefined) await fetchOthers($, 240);
 
   const next = freest(others, current, window.percentUsed);
   return next && hasRoom(others[next[0]]) ? { to: next[0], window } : undefined;
@@ -523,7 +547,7 @@ async function spillSearch($: EngineInterface, e: AgentSpawnInput): Promise<stri
   if (!spill) return undefined;
 
   const head = `${current} is at ${Math.round(spill.window.percentUsed)}% of its ${windowName(spill.window)} window`;
-  const key = `spill:${spill.window.kind}:${spill.window.resetsAt ?? ''}`;
+  const key = `spill:${windowKey(spill.window)}`;
   if (!warned.has(key)) {
     warned.add(key);
     notice($, `${head}: searches run under ${spill.to} until it resets.`, 20_000, 'guard');
@@ -571,7 +595,7 @@ async function guardSpawn($: EngineInterface, model: string | undefined, budgetM
   const asked = sizeOf(model);
   const smaller = budgetModel !== 'off' && asked !== undefined && sizeOf(budgetModel)! < asked ? budgetModel : undefined;
 
-  const key = `guard:${window.kind}:${window.resetsAt ?? ''}`;
+  const key = `guard:${windowKey(window)}`;
   if (!warned.has(key)) {
     warned.add(key);
     const head = `${current} is at ${Math.round(window.percentUsed)}% of its ${windowName(window)} window`;

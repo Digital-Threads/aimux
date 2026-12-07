@@ -1231,7 +1231,7 @@ const shortPath = (path) => mid(path.split('/').filter(Boolean).slice(-2).join('
 
 function renderLists() {
   const key = state.selectedBucket;
-  const details = key ? state.usage.chart.details[key] ?? { models: [], projects: [], sessions: [] } : state.usage;
+  const details = key ? state.usage.chart.details[key] ?? { models: [], projects: [], sessions: [], efforts: [], cacheMisses: [] } : state.usage;
   $('detail-scope').hidden = !key;
   if (key) $('detail-heading').textContent = L.detailTitle(buckets(state.usage).name(key));
   const measure = MEASURES[state.measure];
@@ -1243,9 +1243,9 @@ function renderLists() {
   $('efforts-title').textContent = L.byEffort(L.measures[state.measure]);
   $('misses-title').textContent = L.byMiss(L.measures[state.measure]);
   const effortName = (r) => (r.effort === 'not recorded' ? L.notRecorded : r.effort);
-  barList($('efforts'), state.usage.efforts ?? [], effortName, effortName);
+  barList($('efforts'), details.efforts ?? [], effortName, effortName);
   // A miss is priced by what it cost over a cache read; its tokens are the input written again.
-  const misses = (state.usage.cacheMisses ?? []).map((m) => ({
+  const misses = (details.cacheMisses ?? []).map((m) => ({
     cause: m.cause, requests: m.requests, estimatedCostUsd: m.extraCostUsd,
     inputTokens: 0, cacheCreationInputTokens: m.tokens, cacheReadInputTokens: 0, outputTokens: 0,
   }));
