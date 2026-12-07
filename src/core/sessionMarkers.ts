@@ -285,3 +285,33 @@ export function sessionQuotaHit(transcriptPath: string): QuotaHit | null {
   }
   return null;
 }
+
+/**
+ * The prompt a `-p` run sent: the first message a person wrote that the transcript
+ * recorded at or after `sinceMs`. Tool results come back as user records too; they are
+ * not text, so they never count. Read on a spent window only, so the whole file is fine.
+ */
+export function promptSince(transcriptPath: string, sinceMs: number): string | undefined {
+  let text: string;
+  try {
+    text = readFileSync(transcriptPath, 'utf-8');
+  } catch {
+    return undefined;
+  }
+
+  for (const line of text.split('\n')) {
+    if (!line.includes('"type":"user"')) continue;
+    let record: { type?: string; isMeta?: boolean; timestamp?: string; message?: { content?: unknown } };
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (record.type !== 'user' || record.isMeta) continue;
+    if (!(Date.parse(record.timestamp ?? '') >= sinceMs)) continue;
+
+    const content = record.message?.content;
+    if (typeof content === 'string') return content;
+  }
+  return undefined;
+}

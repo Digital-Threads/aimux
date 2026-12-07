@@ -152,6 +152,33 @@ export function codexContinuationArgs(original: string[], sessionId: string): st
   return ['resume', sessionId, ...rest.filter((a) => a !== '--last' && a !== '--all')];
 }
 
+/** Whether the args already choose which session claude opens. */
+function namesSession(args: string[]): boolean {
+  return args.some((a) => SELECTOR_BARE.has(a) || SELECTOR_WITH_VALUE.has(a) || SELECTOR_OPTIONAL_VALUE.has(a) || SELECTOR_INLINE.test(a));
+}
+
+/**
+ * An unattended `-p` run under an id aimux chose, so that it knows the session to carry
+ * on when the run stops on a spent window. Args that already pick a session keep theirs.
+ */
+export function withSessionId(args: string[], id: string): string[] {
+  return namesSession(args) ? args : ['--session-id', id, ...args];
+}
+
+/** What a `-p` run carried over says in place of its prompt, which the session already holds. */
+export const CARRY_ON_PROMPT = 'Your last turn was cut off because a usage limit ran out. You now run on another subscription: carry on with the task from where it stopped.';
+
+/**
+ * The args to carry an unattended `-p` run over: the user's flags and `--resume <id>`,
+ * with the prompt the run already sent (`prompt`, as the transcript recorded it) replaced
+ * by a word to carry on — put right after `-p`, where no flag can take it for its value.
+ */
+export function printContinuationArgs(original: string[], sessionId: string, prompt?: string): string[] {
+  const kept = continuationArgs(original.filter((a) => a !== prompt && a !== CARRY_ON_PROMPT), sessionId);
+  const at = kept.findIndex((a) => a === '-p' || a === '--print');
+  return [...kept.slice(0, at + 1), CARRY_ON_PROMPT, ...kept.slice(at + 1)];
+}
+
 /** One launch of the CLI: how it exited and which session it ended on. */
 export interface LaunchResult {
   code: number;
@@ -186,22 +213,31 @@ function describeWindow(rateLimitType: string | undefined): string {
 /**
  * Run the CLI under a profile and, each time its session stops on a spent window,
  * carry that same session over to the subscription with the most room — asking first,
- * unless the person already agreed inside claude. Returns the last launch's exit code.
+ * unless the person already agreed inside claude, or nobody is there to ask (an
+ * unattended `-p` run). Returns the last launch's exit code.
  *
- * `continuable`: an interactive claude or codex session. A subcommand or `-p` run has
- * no conversation to carry on, and without a terminal there is nobody to ask.
+ * `continuable`: an interactive claude or codex session, or an unattended claude `-p`
+ * run that keeps its session. A subcommand has no conversation to carry on.
  */
 export async function runWithContinuation(
   profile: string,
   cliArgs: string[],
   continuable: boolean,
   deps: RunDeps,
-  cli = 'claude',
+  options: {
+    cli?: string;
+    /** A `-p` run nobody watches: it moves without asking. */
+    unattended?: boolean;
+    /** The args that resume a session elsewhere, from the args the last launch ran with. */
+    carry?: (args: string[], sessionId: string) => string[];
+  } = {},
 ): Promise<number> {
-  const carry = cli === 'codex' ? codexContinuationArgs : continuationArgs;
+  const cli = options.cli ?? 'claude';
+  const carry = options.carry ?? (cli === 'codex' ? codexContinuationArgs : continuationArgs);
   let current = profile;
+  let args = cliArgs;
   deps.prepare(current);
-  let run = await deps.launch(current, cliArgs);
+  let run = await deps.launch(current, args);
 
   while (continuable) {
     if (run.moveAgreed && run.moveAnytime) {
@@ -212,8 +248,9 @@ export async function runWithContinuation(
 
       deps.say(`\nContinuing this session on ${run.moveAgreed}, as you chose.`);
       current = run.moveAgreed;
+      args = carry(args, run.sessionId);
       deps.prepare(current);
-      run = await deps.launch(current, carry(cliArgs, run.sessionId));
+      run = await deps.launch(current, args);
       continue;
     }
 
@@ -241,13 +278,16 @@ export async function runWithContinuation(
     const where = `${plan.next.profile} (5h ${fmtPct(fiveHourPct)}, 7d ${fmtPct(weeklyPct)})`;
     if (run.moveAgreed) {
       deps.say(`${hitLine}. Continuing this session on ${where}.`);
+    } else if (options.unattended) {
+      deps.say(`${hitLine}. Nobody is here to ask, so this run moves to ${where}.`);
     } else if (!deps.ask(`${hitLine}.\nContinue this session on ${where}? [Y/n] `)) {
       break;
     }
 
     current = plan.next.profile;
+    args = carry(args, plan.sessionId);
     deps.prepare(current);
-    run = await deps.launch(current, carry(cliArgs, plan.sessionId));
+    run = await deps.launch(current, args);
   }
 
   return run.code;

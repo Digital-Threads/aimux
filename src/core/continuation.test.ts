@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AimuxConfig } from '../types/index.js';
 import type { RateLimitProbe } from './limits.js';
-import { codexContinuationArgs, codexSessionIdFromArgs, continuationArgs, planContinuation, runWithContinuation, sessionIdFromArgs, type ContinuationPlan, type RunDeps } from './continuation.js';
+import { CARRY_ON_PROMPT, codexContinuationArgs, codexSessionIdFromArgs, continuationArgs, planContinuation, printContinuationArgs, runWithContinuation, sessionIdFromArgs, withSessionId, type ContinuationPlan, type RunDeps } from './continuation.js';
+import { promptSince } from './sessionMarkers.js';
 
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'aimux-continue-')); });
@@ -211,6 +212,45 @@ describe('codexContinuationArgs', () => {
   });
 });
 
+describe('unattended -p runs', () => {
+  const S = '11111111-2222-4333-8444-555555555555';
+
+  it('runs under an id aimux knows, unless the args already pick a session', () => {
+    expect(withSessionId(['-p', 'fix it'], S)).toEqual(['--session-id', S, '-p', 'fix it']);
+    expect(withSessionId(['-p', '--resume', 'abc', 'go on'], S)).toEqual(['-p', '--resume', 'abc', 'go on']);
+    expect(withSessionId(['-c', '-p', 'go on'], S)).toEqual(['-c', '-p', 'go on']);
+  });
+
+  it('carries on with the same flags and a word to carry on in place of the prompt it already sent', () => {
+    expect(printContinuationArgs(['--session-id', S, '-p', 'fix it', '--output-format', 'json'], S, 'fix it'))
+      .toEqual(['-p', CARRY_ON_PROMPT, '--output-format', 'json', '--resume', S]);
+  });
+
+  it('adds the word to carry on when the prompt came on stdin', () => {
+    expect(printContinuationArgs(['--session-id', S, '-p', '--output-format', 'json'], S, undefined))
+      .toEqual(['-p', CARRY_ON_PROMPT, '--output-format', 'json', '--resume', S]);
+  });
+
+  it('says it once when the run moves again', () => {
+    const second = printContinuationArgs(['--session-id', S, '-p', 'fix it'], S, 'fix it');
+    expect(printContinuationArgs(second, S, CARRY_ON_PROMPT)).toEqual(['-p', CARRY_ON_PROMPT, '--resume', S]);
+  });
+
+  it('reads the prompt this run sent, not an earlier one or a tool result', () => {
+    const path = join(root, 't.jsonl');
+    const at = (ms: number) => new Date(ms).toISOString();
+    writeFileSync(path, [
+      { type: 'user', timestamp: at(1_000), message: { role: 'user', content: 'the old prompt' } },
+      { type: 'user', timestamp: at(5_000), isMeta: true, message: { role: 'user', content: 'a caveat' } },
+      { type: 'user', timestamp: at(5_000), message: { role: 'user', content: 'fix it' } },
+      { type: 'user', timestamp: at(6_000), message: { role: 'user', content: [{ type: 'tool_result', content: 'ok' }] } },
+    ].map((r) => JSON.stringify(r)).join('\n'));
+
+    expect(promptSince(path, 2_000)).toBe('fix it');
+    expect(promptSince(path, 7_000)).toBeUndefined();
+  });
+});
+
 describe('continuationArgs', () => {
   it('keeps the flags the session was started with', () => {
     expect(continuationArgs(['--dangerously-skip-permissions', '--add-dir', '../lib', '--permission-mode', 'plan'], 's1'))
@@ -368,11 +408,25 @@ describe('runWithContinuation', () => {
   it('carries a codex session over with codex\'s own resume, and names codex when none has room', async () => {
     const { seen, deps } = scripted([{ sessionId: 'abc', hit: HIT, next: room('cx2') }, { sessionId: 'abc', hit: HIT, next: null }]);
 
-    await runWithContinuation('cx', ['--yolo'], true, deps, 'codex');
+    await runWithContinuation('cx', ['--yolo'], true, deps, { cli: 'codex' });
 
     expect(seen.asked[0]).toContain('Continue this session on cx2 (5h 10%, 7d 20%)? [Y/n]');
     expect(seen.launches).toEqual([['cx', ['--yolo']], ['cx2', ['resume', 'abc', '--yolo']]]);
     expect(seen.said.join('\n')).toContain('no other codex subscription has room right now');
+  });
+
+  it('moves an unattended run without asking, with the args it is given to carry on', async () => {
+    const { seen, deps } = scripted([{ sessionId: 'abc', hit: HIT, next: room('spare') }, null], { codes: [1, 0] });
+
+    const code = await runWithContinuation('work', ['-p', 'fix it'], true, deps, {
+      unattended: true,
+      carry: (args, id) => ['-p', 'carry on', '--resume', id],
+    });
+
+    expect(code).toBe(0);
+    expect(seen.asked).toEqual([]);
+    expect(seen.said.join('\n')).toContain('Nobody is here to ask, so this run moves to spare (5h 10%, 7d 20%).');
+    expect(seen.launches).toEqual([['work', ['-p', 'fix it']], ['spare', ['-p', 'carry on', '--resume', 'abc']]]);
   });
 
   it('never looks for a limit when the launch has no conversation to carry on', async () => {

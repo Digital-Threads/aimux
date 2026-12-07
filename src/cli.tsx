@@ -5,6 +5,7 @@ import type { ProfileUsageSummary, RateLimitProbe, UsageTotals } from './core/in
 import { rmSync, existsSync, cpSync, mkdirSync, appendFileSync, readFileSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { isatty } from 'node:tty';
+import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -19,6 +20,7 @@ import {
   fetchRateLimits, rateLimitProfiles, pickFreestProfile, limitsSnapshot, claudeVersion, versionAtLeast, RENEW_MIN_CLAUDE, fetchServiceStatus, setupTokenWorks, makeSetupToken,
   planContinuation, runWithContinuation, fmtPct, openSplit, posixQuote, baseEnvFor,
   sessionIdFromArgs, codexSessionIdFromArgs, followProcessSession, followCodexSession, keepOpenOnFailure,
+  findTranscript, promptSince, withSessionId, printContinuationArgs,
   startDashboard, openBrowser, liveData, serveMcp,
   readMemory, exportMemory, memoryOverview, projectDirName,
 } from './core/index.js';
@@ -549,19 +551,27 @@ program
 
       // A session whose subscription ran out can carry on under another one of the same
       // CLI: sessions are shared, only the login changes. Interactive claude and codex
-      // sessions only — a subcommand or `-p` run has no conversation to continue, and
-      // without a TTY there is nobody to ask.
+      // sessions — a subcommand has no conversation to continue, and without a TTY there
+      // is nobody to ask.
       const runCli = config.profiles[profileName].cli ?? 'claude';
+      const printRun = cliArgs.some((a) => a === '-p' || a === '--print');
       const continuable = isatty(0) && (
-        runCli === 'claude' ? !launchingSubcommand && !cliArgs.some((a) => a === '-p' || a === '--print')
+        runCli === 'claude' ? !launchingSubcommand && !printRun
           : runCli === 'codex' ? !launchingSubcommand || cliArgs[0] === 'resume'
             : false);
+
+      // A claude `-p` run that keeps its session carries on too: nobody watches it, so it
+      // moves on its own. It runs under an id aimux gives it, so the session is known.
+      const unattended = runCli === 'claude' && !launchingSubcommand && printRun
+        && !cliArgs.includes('--no-session-persistence');
+      const runArgs = unattended ? withSessionId(cliArgs, randomUUID()) : cliArgs;
 
       // The Claude Code mod (mod/): every subscription's usage on the status line, a
       // warning before this one runs out, and `/exit` offered once it has. Only in the
       // interactive claude sessions aimux starts.
       const withMod = continuable && runCli === 'claude' && !process.env.AIMUX_NO_MOD && !cliArgs.includes('--bare') && existsSync(MOD_DIR);
       let launches = 0;
+      let lastSince = 0;
 
       // Run one claude and learn which session it ended on — from claude's own record of
       // the process, which follows /clear and /resume, so a continuation never picks up a
@@ -572,6 +582,7 @@ program
       const launch = async (profile: string, extraArgs: string[]) => {
         let follower: { current: () => string | undefined; stop: () => void } | undefined;
         const since = Date.now();
+        lastSince = since;
         const handoff = withMod ? join(getAimuxDir(), 'handoff', `${process.pid}-${launches++}`) : undefined;
         const code = await launchProfile(config, profile, {
           model: options.model,
@@ -599,13 +610,24 @@ program
         return { code, since, moveAgreed: agreed?.to, moveAnytime: agreed?.anytime, sessionId: follower?.current() ?? named };
       };
 
-      const exitCode = await runWithContinuation(profileName, cliArgs, continuable, {
+      const exitCode = await runWithContinuation(profileName, runArgs, continuable || unattended, {
         prepare,
         launch,
         plan: (name, session) => planContinuation(config, name, session),
         ask: askYes,
         say: (line) => console.error(line),
-      }, runCli);
+      }, {
+        cli: runCli,
+        unattended,
+        // The prompt the run already sent is in the session; the next one gets a word to
+        // carry on instead of the same prompt twice.
+        carry: unattended
+          ? (args, id) => {
+            const transcript = findTranscript(config, id);
+            return printContinuationArgs(args, id, transcript ? promptSince(transcript, lastSince) : undefined);
+          }
+          : undefined,
+      });
 
       process.exit(exitCode);
     } catch (err) {

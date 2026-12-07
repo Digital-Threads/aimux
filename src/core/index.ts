@@ -114,9 +114,9 @@ export { loadActiveProfile, saveActiveProfile, getActiveProfilePath } from './ac
 
 export { formatTranscript } from './logs.js';
 
-export { sessionOwners, ownerAt, sessionTouchedSince, followProcessSession, findTranscript, sessionQuotaHit } from './sessionMarkers.js';
+export { sessionOwners, ownerAt, sessionTouchedSince, followProcessSession, findTranscript, sessionQuotaHit, promptSince } from './sessionMarkers.js';
 export type { QuotaHit, SessionOwner } from './sessionMarkers.js';
-export { planContinuation, continuationArgs, sessionIdFromArgs, codexContinuationArgs, codexSessionIdFromArgs, runWithContinuation } from './continuation.js';
+export { planContinuation, continuationArgs, sessionIdFromArgs, codexContinuationArgs, codexSessionIdFromArgs, printContinuationArgs, withSessionId, CARRY_ON_PROMPT, runWithContinuation } from './continuation.js';
 export { codexQuotaHit, followCodexSession } from './codexMarkers.js';
 export type { LaunchResult, RunDeps } from './continuation.js';
 export type { ContinuationPlan } from './continuation.js';
