@@ -17,19 +17,24 @@ export interface UsageRow {
   /** input, cache write, cache read, output tokens, the cost when the provider gave one,
    *  and how much of the cache write was kept for an hour (it costs more). */
   usage: [number, number, number, number, number, number];
+  /** The effort the request ran at (claude: `low` … `max`), when the transcript says. */
+  effort?: string;
+  /** Why the prompt cache missed, and how many input tokens it had to write again. */
+  miss?: [string, number];
 }
 
 // 2: a codex call is keyed by its figures (was: its timestamp), a request repeated within
 // a claude transcript is kept once.
 // 3: a claude request keeps the part of its cache writes kept for an hour.
 // 4: a codex call is read from the record codex 0.174 writes of it, when there is one.
-const VERSION = 4;
+// 5: a claude request keeps the effort it ran at and why its prompt cache missed.
+const VERSION = 5;
 
-/** The oldest index still good for a file. A claude transcript's rows did not change in
- *  4. A packed rollout runs to gigabytes and predates codex 0.174, so 3 and 4 add nothing
+/** The oldest index still good for a file. A codex rollout's rows did not change in 5.
+ *  A packed rollout runs to gigabytes and predates codex 0.174, so 3 to 5 add nothing
  *  to it. */
 function oldestKept(filePath: string, kind: 'claude' | 'codex'): number {
-  if (kind === 'claude') return 3;
+  if (kind === 'claude') return 5;
 
   return filePath.endsWith(PACKED) ? 2 : 4;
 }
@@ -111,6 +116,14 @@ function rowOf(raw: string, lineIndex: number, fallbackSessionId: string, fallba
         ? `${sessionId}:uuid:${line.uuid}`
         : `${sessionId}:line:${lineIndex}`;
 
+  // Claude Code records the effort per request; the API says why the cache missed, and
+  // how much of the prompt it had to write again. With nothing cached to build on it
+  // gives no count: the request wrote its whole prompt.
+  const effort = typeof line.effort === 'string' && line.effort ? line.effort : undefined;
+  const cause = line.message.diagnostics?.cache_miss_reason;
+  const missed = num(cause?.cache_missed_input_tokens)
+    || (cause?.type === 'previous_message_not_found' ? num(usage.cache_creation_input_tokens) : 0);
+
   return {
     key,
     at: Number.isNaN(parsed) ? fallbackMs : parsed,
@@ -125,6 +138,8 @@ function rowOf(raw: string, lineIndex: number, fallbackSessionId: string, fallba
       num(usage.estimated_cost_usd ?? usage.cost_usd),
       num(usage.cache_creation?.ephemeral_1h_input_tokens),
     ],
+    ...(effort && { effort }),
+    ...(typeof cause?.type === 'string' && missed > 0 && { miss: [cause.type, missed] as [string, number] }),
   };
 }
 
@@ -497,6 +512,11 @@ export interface HelperUsage {
   cwd: string | null;
   usage: UsageRow['usage'];
   requests: number;
+  /** The effort these requests ran at: each effort is a sum of its own. */
+  effort?: string;
+  /** Cache misses by cause: requests, input tokens written again, and the part of those
+   *  kept for an hour. */
+  misses?: Record<string, [number, number, number]>;
 }
 
 /**
@@ -534,12 +554,19 @@ export function helperUsage(filePath: string, mtimeMs: number): HelperUsage[] {
     // A model priced by each request's prompt (Haiku 5.5) gets a sum per side of its line.
     const threshold = resolvePricing(row.model)?.longPrompt?.tokens;
     const isLong = threshold !== undefined && row.usage[0] + row.usage[1] + row.usage[2] > threshold;
-    const key = `${row.sessionId}\n${row.model}\n${isLong}`;
-    const sum = sums.get(key) ?? { sessionId: row.sessionId, model: row.model, at: row.at, cwd: row.cwd, usage: [0, 0, 0, 0, 0, 0], requests: 0 };
+    const key = `${row.sessionId}\n${row.model}\n${isLong}\n${row.effort ?? ''}`;
+    const sum: HelperUsage = sums.get(key) ?? { sessionId: row.sessionId, model: row.model, at: row.at, cwd: row.cwd, usage: [0, 0, 0, 0, 0, 0], requests: 0, ...(row.effort && { effort: row.effort }) };
     sum.requests += 1;
     sum.at = Math.max(sum.at, row.at);
     sum.cwd ??= row.cwd;
     row.usage.forEach((n, i) => { sum.usage[i] += n; });
+    if (row.miss) {
+      const [cause, tokens] = row.miss;
+      const miss = (sum.misses ??= {})[cause] ??= [0, 0, 0];
+      miss[0] += 1;
+      miss[1] += tokens;
+      if (row.usage[5] > 0) miss[2] += tokens;
+    }
     sums.set(key, sum);
   };
 
@@ -553,7 +580,7 @@ export function helperUsage(filePath: string, mtimeMs: number): HelperUsage[] {
   return [...sums.values()];
 }
 
-const NOTES_VERSION = 2;
+const NOTES_VERSION = 3;
 
 /**
  * The notes kept between scans (`~/.aimux/usage-index/files.json`). A machine that has

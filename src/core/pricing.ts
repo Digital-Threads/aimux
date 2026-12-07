@@ -150,6 +150,18 @@ export function hasPricing(model: string): boolean {
 /** Token totals as a price needs them: how much of the cache writes was kept for an hour. */
 export type PricedTotals = UsageTotals & { cacheCreation1hInputTokens?: number };
 
+/**
+ * What a prompt-cache miss cost: `tokens` written to the cache again, at the write price
+ * of the lifetime the request kept its cache for, beyond reading them from it.
+ */
+export function missCost(model: string, tokens: number, oneHour: boolean): number {
+  const p = resolvePricing(model);
+  if (!p) return 0;
+
+  const write = oneHour ? (p.cacheWrite1h ?? p.cacheWrite) : p.cacheWrite;
+  return (tokens * (write - p.cacheRead)) / 1_000_000;
+}
+
 /** Estimate USD for one model's token totals over `requests` requests. A model whose
  *  price depends on the prompt's length is priced by the average prompt, so a sum must
  *  hold only requests on one side of the line. Returns 0 for unknown models. */

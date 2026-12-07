@@ -8,7 +8,7 @@ import { ownerAt, sessionOwners, type SessionOwner } from './sessionMarkers.js';
 import { buildProfileSessionMap } from './profileSessionMap.js';
 import { parseSessionJsonl, quickFirstLineType } from './sessionScanner.js';
 import { listRolloutFiles } from './codexSessionScanner.js';
-import { estimateCost } from './pricing.js';
+import { estimateCost, missCost } from './pricing.js';
 import { codexCalls, helperUsage, indexPackedRollout, openScanNotes, packedRolloutKept, usageRows, type CodexCalls, type UsageRow } from './transcriptIndex.js';
 
 export interface UsageTotals {
@@ -128,6 +128,11 @@ interface UsageRecord {
   background?: boolean;
   /** How many requests the record sums: a helper's are kept summed. One when absent. */
   requests?: number;
+  /** The effort a claude request ran at, when its transcript says. */
+  effort?: string;
+  /** Its prompt-cache misses by cause: requests, input tokens written to the cache again,
+   *  and the part of those kept for an hour. */
+  misses?: Array<[string, number, number, number]>;
 }
 
 // All usage records across every configured CLI → deduplicated per-request. Shared by
@@ -251,7 +256,11 @@ function collectClaudeUsageRecords(config: AimuxConfig, options: UsageOptions, n
           const profile = ownerOf(h.sessionId, h.at);
           if (options.profile && profile !== options.profile) continue;
 
-          records.push({ profile, cli: 'claude', sessionId: h.sessionId, model: h.model, usage: payloadOf(h), at: h.at, project: h.cwd || cwdDir, background: true, requests: h.requests });
+          records.push({
+            profile, cli: 'claude', sessionId: h.sessionId, model: h.model, usage: payloadOf(h), at: h.at, project: h.cwd || cwdDir, background: true, requests: h.requests,
+            ...(h.effort && { effort: h.effort }),
+            ...(h.misses && { misses: Object.entries(h.misses).map(([cause, [requests, tokens, oneHour]]) => [cause, requests, tokens, oneHour] as [string, number, number, number]) }),
+          });
         }
         continue;
       }
@@ -266,7 +275,11 @@ function collectClaudeUsageRecords(config: AimuxConfig, options: UsageOptions, n
         if (seenRequests.has(row.key)) continue;
         seenRequests.add(row.key);
 
-        records.push({ profile, cli: 'claude', sessionId, model: row.model, usage: payloadOf(row), at: row.at, project: row.cwd || cwdDir });
+        records.push({
+          profile, cli: 'claude', sessionId, model: row.model, usage: payloadOf(row), at: row.at, project: row.cwd || cwdDir,
+          ...(row.effort && { effort: row.effort }),
+          ...(row.miss && { misses: [[row.miss[0], 1, row.miss[1], row.usage[5] > 0 ? row.miss[1] : 0]] }),
+        });
       }
     }
   }
@@ -414,6 +427,55 @@ function collectCodexUsageRecords(config: AimuxConfig, options: UsageOptions, me
 }
 
 export function summarizeUsage(config: AimuxConfig, options: UsageOptions = {}): ProfileUsageSummary[] {
+  return summarize(config, options, collectUsageRecords(config, options));
+}
+
+/** The profile table and why it cost what it did, from one scan of the transcripts. */
+export function usageWithCauses(config: AimuxConfig, options: UsageOptions = {}): { summaries: ProfileUsageSummary[]; causes: CostCauses } {
+  const records = collectUsageRecords(config, options);
+  return { summaries: summarize(config, options, records), causes: costCauses(records) };
+}
+
+/** Where a week's money went beyond who spent it: how hard claude was asked to think,
+ *  and how often its prompt cache had to be written again. */
+export interface CostCauses {
+  /** Claude spend by the effort its requests ran at. `not recorded` where the transcript
+   *  does not say: a request from an older Claude Code. */
+  efforts: Array<UsageSlice & { effort: string }>;
+  /** Prompt-cache misses by the cause the API gave: the input tokens written to the
+   *  cache again, and what that cost beyond reading them from it. Costliest first. */
+  cacheMisses: Array<{ cause: string; requests: number; tokens: number; extraCostUsd: number }>;
+}
+
+function costCauses(records: UsageRecord[]): CostCauses {
+  const efforts = new Map<string, UsageSlice & { effort: string }>();
+  const misses = new Map<string, CostCauses['cacheMisses'][number]>();
+
+  for (const rec of records) {
+    if (rec.cli !== 'claude') continue;
+
+    const effort = rec.effort ?? 'not recorded';
+    let slice = efforts.get(effort);
+    if (!slice) efforts.set(effort, slice = { ...emptySlice(), effort });
+    slice.requests += rec.requests ?? 1;
+    addUsage(slice, rec.usage, rec.model, rec.requests);
+
+    for (const [cause, requests, tokens, oneHour] of rec.misses ?? []) {
+      let miss = misses.get(cause);
+      if (!miss) misses.set(cause, miss = { cause, requests: 0, tokens: 0, extraCostUsd: 0 });
+      miss.requests += requests;
+      miss.tokens += tokens;
+      miss.extraCostUsd += missCost(rec.model, tokens - oneHour, false) + missCost(rec.model, oneHour, true);
+    }
+  }
+
+  return {
+    efforts: [...efforts.values()].sort((a, b) => b.estimatedCostUsd - a.estimatedCostUsd),
+    cacheMisses: [...misses.values()].sort((a, b) => b.extraCostUsd - a.extraCostUsd),
+  };
+}
+
+function summarize(config: AimuxConfig, options: UsageOptions, records: UsageRecord[]): ProfileUsageSummary[] {
   const summaries = new Map<string, ProfileUsageSummary>();
   const sessionSets = new Map<string, Set<string>>();
 
@@ -422,7 +484,7 @@ export function summarizeUsage(config: AimuxConfig, options: UsageOptions = {}):
     sessionSets.set(profile, new Set<string>());
   }
 
-  for (const rec of collectUsageRecords(config, options)) {
+  for (const rec of records) {
     if (!summaries.has(rec.profile)) {
       summaries.set(rec.profile, emptySummary(rec.profile));
       sessionSets.set(rec.profile, new Set<string>());
@@ -497,7 +559,7 @@ export interface UsageSlice extends UsageTotals {
  * and nothing that does not survive JSON: who spent (per profile), when (per day and
  * profile), on which model, in which project, and the heaviest sessions.
  */
-export interface UsageReport {
+export interface UsageReport extends CostCauses {
   /** Each profile's whole spend; `background` is the part background helpers spent. */
   profiles: Array<UsageSlice & { profile: string; sessions: number; models: string[]; background: UsageSlice }>;
   days: Array<UsageSlice & { day: string; profile: string }>;
@@ -564,8 +626,9 @@ export function usageReport(config: AimuxConfig, options: UsageOptions & { top?:
 
   const now = Date.now();
   let earliest = options.sinceMs ?? now;
+  const records = collectUsageRecords(config, options);
 
-  for (const rec of collectUsageRecords(config, options)) {
+  for (const rec of records) {
     if (rec.at < earliest) earliest = rec.at;
 
     const day = localDay(rec.at, options.byHour);
@@ -612,6 +675,7 @@ export function usageReport(config: AimuxConfig, options: UsageOptions & { top?:
     models: biggestFirst(models.values()),
     projects: heaviest(projects.values()),
     sessions: heaviest(sessions.values()),
+    ...costCauses(records),
   };
 }
 

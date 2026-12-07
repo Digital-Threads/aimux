@@ -85,7 +85,8 @@ export {
 } from './apiProfile.js';
 export type { ProviderPreset } from './apiProfile.js';
 
-export { summarizeUsage, usageBySession, usageReport, parseSinceDuration, totalTokens, warmCompressedRollouts } from './usage.js';
+export { summarizeUsage, usageWithCauses, usageBySession, usageReport, parseSinceDuration, totalTokens, warmCompressedRollouts } from './usage.js';
+export type { CostCauses } from './usage.js';
 export type { UsageReport, UsageSlice } from './usage.js';
 export type { ProfileUsageSummary, SessionUsageSummary, UsageOptions, UsageTotals } from './usage.js';
 

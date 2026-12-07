@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
 import type { AimuxConfig, ProfileConfig } from './types/index.js';
-import type { ProfileUsageSummary, RateLimitProbe, UsageTotals } from './core/index.js';
+import type { CostCauses, ProfileUsageSummary, RateLimitProbe, UsageTotals } from './core/index.js';
 import { rmSync, existsSync, cpSync, mkdirSync, appendFileSync, readFileSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { isatty } from 'node:tty';
@@ -14,7 +14,7 @@ import {
   syncProfile, syncAllProfiles, checkAllProfiles,
   launchProfile, getLastProfile, resolveProfileForDir, recordHistory, getProfile, loadActiveProfile, profileSetupToken,
   looksLikeSubcommand, adapterFor,
-  summarizeUsage, usageReport, parseSinceDuration, totalTokens, warmCompressedRollouts,
+  usageWithCauses, usageReport, parseSinceDuration, totalTokens, warmCompressedRollouts,
   loadProfileEnv, collectApiCredentials, collectProviderCredentials, collectSetupToken, SETUP_TOKEN_ENV, setupTokenAddError, setupTokenUpdateError, inheritedSetupTokenWarning, shellTokenToDrop, PROVIDER_PRESETS, writeProfileDotEnv, mergeProfileDotEnv, checkDotenvPermissions, seedClaudeOnboarding, confirm,
   parseShell, buildSwitchEnv, renderShellExports, renderShellInit,
   fetchRateLimits, rateLimitProfiles, pickFreestProfile, limitsSnapshot, claudeVersion, versionAtLeast, RENEW_MIN_CLAUDE, fetchServiceStatus, setupTokenWorks, makeSetupToken,
@@ -201,6 +201,30 @@ function printUsageTable(summaries: ProfileUsageSummary[]): void {
   }
 }
 
+// The causes the API gives for a prompt-cache miss, in plain words. A cause it adds later
+// shows as it came.
+const MISS_CAUSES: Record<string, string> = {
+  previous_message_not_found: 'nothing cached to build on: a session\'s first request, a cache that expired while idle, a session reopened or moved',
+  messages_changed: 'earlier messages changed: a compaction, a rewind, an edit',
+  system_changed: 'the system prompt changed: settings, CLAUDE.md, plugins, MCP',
+  tools_changed: 'the tool list changed: MCP servers, plugins',
+  model_changed: 'the model was switched',
+};
+
+/** Why the money went where it did: the effort claude ran at, and what cache misses cost. */
+function printCostCauses(causes: CostCauses): void {
+  const spent = causes.efforts.reduce((sum, e) => sum + e.estimatedCostUsd, 0);
+  if (spent <= 0) return;
+
+  const share = (usd: number) => `${Math.round((usd / spent) * 100)}%`;
+  console.log(`\nClaude spend by effort: ${causes.efforts.map((e) => `${e.effort} ${formatUsd(e.estimatedCostUsd)} (${share(e.estimatedCostUsd)})`).join(' · ')}`);
+
+  if (causes.cacheMisses.length === 0) return;
+  console.log('Cache misses: input written to the cache again, and what that cost over reading it from the cache');
+  const rows = causes.cacheMisses.slice(0, 6).map((m) => [formatInteger(m.tokens), formatUsd(m.extraCostUsd), MISS_CAUSES[m.cause] ?? m.cause]);
+  const widths = [0, 1].map((i) => Math.max(...rows.map((r) => r[i].length)));
+  for (const r of rows) console.log(`  ${r[0].padStart(widths[0])}  ${r[1].padStart(widths[1])}  ${r[2]}`);
+}
 
 const program = new Command();
 
@@ -338,8 +362,9 @@ program
         return;
       }
 
-      const summaries = summarizeUsage(config, { profile, sinceMs });
+      const { summaries, causes } = usageWithCauses(config, { profile, sinceMs });
       printUsageTable(summaries);
+      printCostCauses(causes);
       if (!options.all) {
         console.log(`\nWindow: ${options.since}`);
       }

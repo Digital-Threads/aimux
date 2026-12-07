@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AimuxConfig } from '../types/index.js';
 import { getAimuxDir, setAimuxDir } from './paths.js';
-import { summarizeUsage, usageBySession, usageReport, parseSinceDuration, totalTokens } from './usage.js';
+import { summarizeUsage, usageBySession, usageReport, usageWithCauses, parseSinceDuration, totalTokens } from './usage.js';
 
 const TEST_DIR = join(tmpdir(), `aimux-usage-test-${Date.now()}`);
 const NOW_TS = '2026-05-14T00:00:00.000Z';
@@ -405,6 +405,39 @@ describe('summarizeUsage — large transcripts', () => {
     ]);
 
     expect(summarizeUsage(makeConfig()).find((s) => s.profile === 'work')!.requests).toBe(1);
+  });
+});
+
+describe('usageWithCauses', () => {
+  it('says what each effort cost and what each cause of a cache miss cost beyond a cache read', () => {
+    writeProfileSession('work', 'session-a', 1000);
+    const request = (id: string, effort: string | undefined, usage: Record<string, unknown>, miss?: [string, number]) => ({
+      ...assistantLine('session-a', id, usage),
+      ...(effort && { effort }),
+      message: {
+        id: `msg-${id}`, model: 'claude-opus-4-7', usage,
+        ...(miss && { diagnostics: { cache_miss_reason: { type: miss[0], cache_missed_input_tokens: miss[1] } } }),
+      },
+    });
+    writeTranscript('-tmp-project', 'session-a', [
+      // Opus 4.7: input $5, cache write $6.25 (1h: $10), cache read $0.50 per million.
+      request('r1', 'xhigh', { cache_creation_input_tokens: 1_000_000, cache_creation: { ephemeral_1h_input_tokens: 1_000_000 } }, ['system_changed', 1_000_000]),
+      request('r2', 'high', { cache_creation_input_tokens: 2_000_000 }, ['messages_changed', 2_000_000]),
+      request('r3', undefined, { output_tokens: 10 }),
+    ]);
+
+    const { summaries, causes } = usageWithCauses(makeConfig());
+
+    expect(summaries.find((s) => s.profile === 'work')!.requests).toBe(3);
+    expect(causes.efforts.map((e) => [e.effort, e.requests, Number(e.estimatedCostUsd.toFixed(2))])).toEqual([
+      ['high', 1, 12.5],
+      ['xhigh', 1, 10],
+      ['not recorded', 1, 0],
+    ]);
+    expect(causes.cacheMisses.map((m) => [m.cause, m.tokens, Number(m.extraCostUsd.toFixed(2))])).toEqual([
+      ['messages_changed', 2_000_000, 11.5],
+      ['system_changed', 1_000_000, 9.5],
+    ]);
   });
 });
 

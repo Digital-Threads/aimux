@@ -167,6 +167,38 @@ describe('usageRows', () => {
 
     expect(usageRows(file, 0)[0].usage[5]).toBe(40);
   });
+
+  it('keeps the effort a request ran at and why its cache missed', () => {
+    const line = (id: string, extra: Record<string, unknown>, diagnostics?: unknown) => JSON.stringify({
+      type: 'assistant', requestId: id, timestamp: '2026-12-04T06:03:15.539Z', ...extra,
+      message: { model: 'claude-opus-5-5', usage: { input_tokens: 2, cache_creation_input_tokens: 38124, output_tokens: 5 }, diagnostics },
+    });
+    writeFileSync(file, [
+      line('r1', { effort: 'xhigh' }, { cache_miss_reason: { type: 'system_changed', cache_missed_input_tokens: 38124 } }),
+      line('r2', { effort: 'high' }, { cache_miss_reason: { type: 'unavailable' } }),
+      line('r3', {}),
+    ].join('\n') + '\n');
+
+    const rows = usageRows(file, 0);
+    expect(rows.map((r) => [r.effort, r.miss])).toEqual([
+      ['xhigh', ['system_changed', 38124]],
+      ['high', undefined],
+      [undefined, undefined],
+    ]);
+  });
+
+  it('reads a transcript again when what was kept predates effort and cache misses', () => {
+    writeFileSync(file, `${JSON.stringify({ type: 'assistant', requestId: 'r1', effort: 'max', message: { model: 'claude-opus-5-5', usage: { output_tokens: 1 } } })}\n`);
+    usageRows(file, 0);
+
+    const kept = join(root, '.aimux', 'usage-index');
+    for (const name of readdirSync(kept)) {
+      const index = JSON.parse(readFileSync(join(kept, name), 'utf-8'));
+      writeFileSync(join(kept, name), JSON.stringify({ ...index, v: 4, rows: index.rows.map(({ effort: _, ...r }: any) => r) }));
+    }
+
+    expect(usageRows(file, 0)[0].effort).toBe('max');
+  });
 });
 
 describe('codexCalls', () => {
@@ -338,6 +370,27 @@ describe('helperUsage', () => {
     expect(helperUsage(file, 0)).toEqual([
       { sessionId: 'session-a', model: 'claude-opus-4-7', at: Date.parse('2026-05-14T00:00:00.000Z'), cwd: '/srv/shop', usage: [20, 0, 0, 7, 0, 0], requests: 2 },
       { sessionId: 'p', model: 'claude-haiku-4-5', at: Date.parse('2026-05-14T00:00:09.000Z'), cwd: '/srv/shop', usage: [3, 0, 0, 1, 0, 0], requests: 1 },
+    ]);
+  });
+
+  it('keeps a sum per effort, and the cache misses in it by cause', () => {
+    const request = (id: string, effort: string, cacheWrite: number, cause?: string, oneHour = false) => JSON.stringify({
+      type: 'assistant', requestId: id, sessionId: 'p', effort, timestamp: '2026-05-14T00:00:00.000Z',
+      message: {
+        model: 'claude-opus-4-7',
+        usage: { cache_creation_input_tokens: cacheWrite, ...(oneHour && { cache_creation: { ephemeral_1h_input_tokens: cacheWrite } }) },
+        ...(cause && { diagnostics: { cache_miss_reason: { type: cause } } }),
+      },
+    });
+    writeFileSync(file, [
+      request('a', 'xhigh', 100, 'previous_message_not_found', true),
+      request('b', 'xhigh', 50, 'previous_message_not_found'),
+      request('c', 'medium', 10),
+    ].join('\n') + '\n');
+
+    expect(helperUsage(file, 0).map((h) => [h.effort, h.requests, h.misses])).toEqual([
+      ['xhigh', 2, { previous_message_not_found: [2, 150, 100] }],
+      ['medium', 1, undefined],
     ]);
   });
 });

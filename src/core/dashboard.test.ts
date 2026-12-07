@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { browserCommand, liveData, startDashboard, type AimuxData, type Dashboard, type UsageWindow } from './dashboard.js';
 import { setAimuxDir } from './paths.js';
 
-const usageOf = (since: string) => ({ since, hourly: false, computedAt: 1, profiles: [], days: [], buckets: [], models: [], projects: [], sessions: [] }) as UsageWindow;
+const usageOf = (since: string) => ({ since, hourly: false, computedAt: 1, profiles: [], days: [], buckets: [], models: [], projects: [], sessions: [], efforts: [], cacheMisses: [] }) as UsageWindow;
 
 function fakeData(over: Partial<AimuxData> = {}): AimuxData {
   return {

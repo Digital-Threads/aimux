@@ -216,6 +216,7 @@
   .stack .readouts { margin-top: 0; }
   .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 14px; }
   .two > .card { min-width: 0; }
+  .card-note { margin: -6px 0 12px; font-size: 12.5px; line-height: 1.45; color: var(--ink-2); }
 
   .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 10px; color: var(--ink-2); font-size: 13px; }
   .legend .item { display: inline-flex; align-items: center; gap: 6px; }
@@ -340,6 +341,10 @@
       <div class="two">
         <div class="card"><h3 id="models-title"></h3><div class="bars" id="models"></div></div>
         <div class="card"><h3 id="projects-title"></h3><div class="bars" id="projects"></div></div>
+      </div>
+      <div class="two">
+        <div class="card"><h3 id="efforts-title"></h3><div class="bars" id="efforts"></div></div>
+        <div class="card"><h3 id="misses-title"></h3><p class="card-note" data-t="missesNote"></p><div class="bars" id="misses"></div></div>
       </div>
       <div class="card">
         <h3 data-t="heaviest"></h3>
@@ -503,6 +508,18 @@ const LANGS = {
     service: (what) => `Anthropic reports: ${what} (status.claude.com).`,
     byModel: (measure) => `By model · ${measure.toLowerCase()}`,
     byProject: (measure) => `By project · ${measure.toLowerCase()}`,
+    byEffort: (measure) => `Claude by effort · ${measure.toLowerCase()}`,
+    byMiss: (measure) => `Cache misses by cause · ${measure.toLowerCase()}`,
+    missesNote: 'Input written to the cache again. The cost is what that cost over reading it from the cache.',
+    notRecorded: 'not recorded',
+    missShort: { previous_message_not_found: 'nothing cached', messages_changed: 'messages changed', system_changed: 'system prompt changed', tools_changed: 'tools changed', model_changed: 'model switched' },
+    missCauses: {
+      previous_message_not_found: "Nothing cached to build on: a session's first request, a cache that expired while idle, a session reopened or moved",
+      messages_changed: 'Earlier messages changed: a compaction, a rewind, an edit',
+      system_changed: 'The system prompt changed: settings, CLAUDE.md, plugins, MCP',
+      tools_changed: 'The tool list changed: MCP servers, plugins',
+      model_changed: 'The model was switched',
+    },
     tipRows: ['est. cost', 'tokens', 'requests'],
     nothing: 'Nothing in this period.',
     heaviest: 'Heaviest sessions',
@@ -617,6 +634,18 @@ const LANGS = {
     service: (what) => `У Anthropic сейчас: ${what} (status.claude.com).`,
     byModel: (measure) => `По моделям · ${measure.toLowerCase()}`,
     byProject: (measure) => `По проектам · ${measure.toLowerCase()}`,
+    byEffort: (measure) => `Claude по уровню усилия · ${measure.toLowerCase()}`,
+    byMiss: (measure) => `Промахи кэша по причинам · ${measure.toLowerCase()}`,
+    missesNote: 'Ввод, заново записанный в кэш. Стоимость — переплата против чтения из кэша.',
+    notRecorded: 'не записан',
+    missShort: { previous_message_not_found: 'кэша не было', messages_changed: 'сообщения изменились', system_changed: 'промпт изменился', tools_changed: 'инструменты изменились', model_changed: 'сменилась модель' },
+    missCauses: {
+      previous_message_not_found: 'Нечего было взять из кэша: первый запрос сессии, кэш истёк, пока сессия простаивала, сессию открыли заново или перенесли',
+      messages_changed: 'Изменились прежние сообщения: сжатие, откат, правка',
+      system_changed: 'Изменился системный промпт: настройки, CLAUDE.md, плагины, MCP',
+      tools_changed: 'Изменился список инструментов: MCP-серверы, плагины',
+      model_changed: 'Сменили модель',
+    },
     tipRows: ['стоимость', 'токены', 'запросы'],
     nothing: 'За этот период ничего нет.',
     heaviest: 'Самые тяжёлые сессии',
@@ -1171,6 +1200,17 @@ function renderLists() {
   $('projects-title').textContent = L.byProject(L.measures[state.measure]);
   barList($('models'), state.usage.models, (r) => mid(r.model), (r) => r.model);
   barList($('projects'), state.usage.projects, (r) => shortPath(r.project), (r) => r.project);
+
+  $('efforts-title').textContent = L.byEffort(L.measures[state.measure]);
+  $('misses-title').textContent = L.byMiss(L.measures[state.measure]);
+  const effortName = (r) => (r.effort === 'not recorded' ? L.notRecorded : r.effort);
+  barList($('efforts'), state.usage.efforts ?? [], effortName, effortName);
+  // A miss is priced by what it cost over a cache read; its tokens are the input written again.
+  const misses = (state.usage.cacheMisses ?? []).map((m) => ({
+    cause: m.cause, requests: m.requests, estimatedCostUsd: m.extraCostUsd,
+    inputTokens: 0, cacheCreationInputTokens: m.tokens, cacheReadInputTokens: 0, outputTokens: 0,
+  }));
+  barList($('misses'), misses, (r) => L.missShort[r.cause] ?? r.cause, (r) => L.missCauses[r.cause] ?? r.cause);
 
   const rows = [...state.usage.sessions].sort((a, b) => measure.of(b) - measure.of(a)).slice(0, 12);
   $('sessions').replaceChildren(el('table', {},
