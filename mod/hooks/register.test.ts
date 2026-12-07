@@ -624,7 +624,7 @@ describe('aimux mod', () => {
 
       seen.answer = ran('The config is read in src/config.ts:12.');
       const answer = await $.tool.call({ tool: 'mcp__aimux__spill', prompt: 'where is the config read?' });
-      expect(seen.runs.at(-1)).toEqual(['node', '/aimux/dist/cli.js', 'run', 'main', '-p', '--model', 'claude-opus-5-5', '--tools', 'Read,Grep,Glob', '--strict-mcp-config']);
+      expect(seen.runs.at(-1)).toEqual(['node', '/aimux/dist/cli.js', 'run', 'main', '-p', '--model', 'claude-opus-5-5', '--tools', 'Read,Grep,Glob', '--permission-mode', 'default', '--strict-mcp-config']);
       expect(seen.inits.at(-1)).toMatchObject({ stdin: 'where is the config read?', env: { AIMUX_NO_MOD: '1' } });
       expect(answer).toMatchObject({ result: 'The config is read in src/config.ts:12.' });
     });

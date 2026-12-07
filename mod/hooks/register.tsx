@@ -535,6 +535,8 @@ async function spillSearch($: EngineInterface, e: AgentSpawnInput): Promise<stri
  * The spill tool's body: the search, run by aimux under the subscription with room as a
  * one-off `claude -p` that can only read files, on the model this session runs on (an
  * Explore agent's own). Its answer is the tool's result. The mod stays out of that run.
+ * It asks for permissions as a plain session does, whatever mode the other profile's
+ * settings choose: with nobody to ask, a read outside this project is refused.
  */
 async function runSpill($: EngineInterface, prompt: unknown): Promise<ToolCallResult> {
   if (typeof prompt !== 'string' || !prompt.trim()) return { deny: 'Give the whole search task as prompt.' };
@@ -542,7 +544,7 @@ async function runSpill($: EngineInterface, prompt: unknown): Promise<ToolCallRe
   const spill = await spillTarget($);
   if (!spill) return { deny: 'No other subscription is needed or has room now: use the Agent tool for this search.' };
 
-  const argv = [...aimux!, 'run', spill.to, '-p', '--model', await $.session.model(), '--tools', SPILL_TOOLS, '--strict-mcp-config'];
+  const argv = [...aimux!, 'run', spill.to, '-p', '--model', await $.session.model(), '--tools', SPILL_TOOLS, '--permission-mode', 'default', '--strict-mcp-config'];
   try {
     const { exitCode, stdout, stderr } = await $.process.run(argv, { stdin: prompt, timeoutMs: 600_000, env: { AIMUX_NO_MOD: '1' } });
     if (exitCode !== 0) return { deny: `The search under ${spill.to} failed (${stderr.trim().split('\n').pop() || `exit ${exitCode}`}): use the Agent tool for it.` };
