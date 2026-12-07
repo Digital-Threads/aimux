@@ -235,6 +235,19 @@ describe('resolveProfileForDir', () => {
   });
 });
 
+describe('spend_order', () => {
+  const base = { version: 1, shared_source: '~/.claude', profiles: { a: { cli: 'claude', path: '/x/a', is_source: true } }, private: [] };
+
+  it('takes a list of profile names', () => {
+    expect(validateConfig({ ...base, spend_order: ['a', 'gone'] })).toEqual([]);
+  });
+
+  it('refuses anything but a list of names', () => {
+    expect(validateConfig({ ...base, spend_order: 'a' })).toContain('spend_order must be a list of profile names');
+    expect(validateConfig({ ...base, spend_order: ['a', 3] })).toContain('spend_order must be a list of profile names');
+  });
+});
+
 describe('leftoverProfileDirs', () => {
   // A profile removed with --keep-dir, or one made by hand, leaves its folder in
   // ~/.aimux/profiles, sometimes with a login in it.

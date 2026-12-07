@@ -279,7 +279,15 @@ export function pctColor(pct: number): 'green' | 'yellow' | 'red' {
  * codex plans commonly have no 5h window at all. A fully spent window (100%)
  * takes the profile out of the running.
  */
-export function pickFreestProfile(limits: Map<string, RateLimitProbe>): string | null {
+export function pickFreestProfile(limits: Map<string, RateLimitProbe>, order: string[] = []): string | null {
+  // The person's spend order first: the earliest subscription in it with room, so one
+  // is used up before the next is touched.
+  for (const name of order) {
+    const windows = [limits.get(name)?.status?.fiveHourPct, limits.get(name)?.status?.weeklyPct]
+      .filter((p): p is number => typeof p === 'number');
+    if (windows.length > 0 && Math.max(...windows) < ORDER_ROOM) return name;
+  }
+
   let best: { name: string; worstWindow: number } | null = null;
 
   for (const [name, probe] of limits) {
@@ -294,6 +302,10 @@ export function pickFreestProfile(limits: Map<string, RateLimitProbe>): string |
 
   return best?.name ?? null;
 }
+
+/** Below this in every window a subscription in the spend order still counts as having
+ *  room: past it, the mod warns it is nearly spent, and the next one is moved to. */
+export const ORDER_ROOM = 90;
 
 /** How long before a login's end aimux starts saying so. */
 const LOGIN_END_NOTICE_MS = 7 * 24 * 3_600_000;

@@ -56,7 +56,7 @@ export async function planContinuation(
     return [name, await probe(p, expandHome(p.path))] as const;
   })));
 
-  const freest = pickFreestProfile(probes);
+  const freest = pickFreestProfile(probes, config.spend_order);
   const status = freest ? probes.get(freest)?.status : null;
 
   return { sessionId, hit, next: freest && status ? { profile: freest, status } : null };
@@ -127,6 +127,9 @@ export interface LaunchResult {
   /** The subscription the person already agreed to move to, inside claude (the mod's
    *  `/exit`); absent when they did not. */
   moveAgreed?: string;
+  /** They agreed before anything ran out (a cold cache, a subscription earlier in the
+   *  spend order with room again): the move goes where they chose, with no limit hit. */
+  moveAnytime?: boolean;
 }
 
 /** What the loop needs from the outside world — the CLI wires the real ones. */
@@ -165,6 +168,19 @@ export async function runWithContinuation(
   let run = await deps.launch(current, cliArgs);
 
   while (continuable) {
+    if (run.moveAgreed && run.moveAnytime) {
+      if (!run.sessionId) {
+        deps.say(`\naimux could not tell which session this was. To carry it on: aimux run ${run.moveAgreed} --continue`);
+        break;
+      }
+
+      deps.say(`\nContinuing this session on ${run.moveAgreed}, as you chose.`);
+      current = run.moveAgreed;
+      deps.prepare(current);
+      run = await deps.launch(current, continuationArgs(cliArgs, run.sessionId));
+      continue;
+    }
+
     const plan = await deps.plan(current, { id: run.sessionId, since: run.since });
     if (!plan) {
       // They pressed Enter on an offer to move, but the transcript records no spent

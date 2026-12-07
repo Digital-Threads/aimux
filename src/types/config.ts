@@ -25,6 +25,9 @@ export interface AimuxConfig {
   profiles: Record<string, ProfileConfig>;
   private: string[];
   bindings?: ProjectBinding[];
+  /** The order subscriptions are spent in: a move goes to the first with room, the next
+   *  one only once it runs out. Names no profile has are passed over. */
+  spend_order?: string[];
 }
 
 

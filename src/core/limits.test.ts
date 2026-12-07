@@ -307,6 +307,23 @@ describe('formatResetAt', () => {
 describe('pickFreestProfile', () => {
   const probe = (five: number | null, week: number | null) => ({ status: { fiveHourPct: five, weeklyPct: week } });
 
+  it('follows the spend order: the first subscription in it with room, the freest only when none has', () => {
+    const limits = new Map([
+      ['work', probe(70, 85)],
+      ['personal', probe(5, 10)],
+      ['spare', probe(1, 1)],
+    ]);
+    expect(pickFreestProfile(limits, ['work', 'personal'])).toBe('work');
+
+    limits.set('work', probe(92, 85));
+    expect(pickFreestProfile(limits, ['work', 'personal'])).toBe('personal');
+
+    limits.set('personal', probe(100, 10));
+    expect(pickFreestProfile(limits, ['work', 'personal'])).toBe('spare');
+    // A name the readings don't have (removed, or the one being left) is passed over.
+    expect(pickFreestProfile(limits, ['gone'])).toBe('spare');
+  });
+
   it('picks the profile whose tightest window has the most headroom', () => {
     // `b` looks better on the 5h window alone, but its weekly window is nearly
     // spent — picking on one window would strand the session mid-task.

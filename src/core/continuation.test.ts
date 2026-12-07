@@ -61,6 +61,15 @@ describe('planContinuation', () => {
     expect(probed.some((p) => p.endsWith('work') || p.endsWith('cx'))).toBe(false);
   });
 
+  it('moves to the subscription the spend order names first, while it has room', async () => {
+    sessionEndingWith(quotaHit);
+    const probe = async (_p: unknown, path: string) => (path.endsWith('spare') ? status(10, 20) : status(50, 40));
+
+    const plan = await planContinuation({ ...config(), spend_order: ['work', 'busy', 'spare'] }, 'work', { since: 0 }, probe);
+
+    expect(plan?.next?.profile).toBe('busy');
+  });
+
   it('says so when no other subscription has room', async () => {
     sessionEndingWith(quotaHit);
     const plan = await planContinuation(config(), 'work', { since: 0 }, async () => status(100, 50));
@@ -177,13 +186,13 @@ describe('runWithContinuation', () => {
   const room = (profile: string) => ({ profile, status: { fiveHourPct: 10, weeklyPct: 20 } });
 
   /** A run whose launches exit with `codes` in turn, and whose sessions hit a limit per `plans`. */
-  function scripted(plans: Array<ContinuationPlan | null>, opts: { answer?: boolean; agreed?: string[]; codes?: number[] } = {}) {
+  function scripted(plans: Array<ContinuationPlan | null>, opts: { answer?: boolean; agreed?: string[]; anytime?: boolean[]; codes?: number[]; noSession?: boolean } = {}) {
     const seen = { launches: [] as Array<[string, string[]]>, prepared: [] as string[], asked: [] as string[], said: [] as string[] };
     const deps: RunDeps = {
       prepare: (profile) => { seen.prepared.push(profile); },
       launch: async (profile, args) => {
         const n = seen.launches.push([profile, args]) - 1;
-        return { code: opts.codes?.[n] ?? 0, since: n, sessionId: `s${n}`, moveAgreed: opts.agreed?.[n] };
+        return { code: opts.codes?.[n] ?? 0, since: n, sessionId: opts.noSession ? undefined : `s${n}`, moveAgreed: opts.agreed?.[n], moveAnytime: opts.anytime?.[n] };
       },
       plan: async () => plans.shift() ?? null,
       ask: (question) => { seen.asked.push(question); return opts.answer ?? true; },
@@ -233,6 +242,27 @@ describe('runWithContinuation', () => {
     expect(await runWithContinuation('work', [], true, deps)).toBe(4);
     expect(seen.launches).toHaveLength(1);
     expect(seen.said.join('\n')).toContain('aimux run spare --resume s0');
+  });
+
+  // The mod offers a move before anything ran out — the cache went cold, so moving costs
+  // nothing more; a subscription earlier in the spend order has room again. No limit is
+  // recorded then, and the person's choice is where it goes.
+  it('moves where the person chose when they agreed to move before anything ran out', async () => {
+    const { seen, deps } = scripted([null], { agreed: ['work'], anytime: [true], codes: [0, 6] });
+
+    expect(await runWithContinuation('personal', ['--add-dir', 'x'], true, deps)).toBe(6);
+    expect(seen.launches).toEqual([['personal', ['--add-dir', 'x']], ['work', ['--add-dir', 'x', '--resume', 's0']]]);
+    expect(seen.prepared).toEqual(['personal', 'work']);
+    expect(seen.asked).toEqual([]);
+    expect(seen.said.join('\n')).toContain('Continuing this session on work, as you chose.');
+  });
+
+  it('says how to move when the session it ended on is not known', async () => {
+    const { seen, deps } = scripted([null], { agreed: ['work'], anytime: [true], noSession: true });
+
+    await runWithContinuation('personal', [], true, deps);
+    expect(seen.launches).toHaveLength(1);
+    expect(seen.said.join('\n')).toContain('aimux run work --continue');
   });
 
   it('says so and stops when no other subscription has room', async () => {

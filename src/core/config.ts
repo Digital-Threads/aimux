@@ -194,6 +194,10 @@ export function validateConfig(config: unknown): string[] {
     errors.push('private must be an array of strings');
   }
 
+  if (c.spend_order !== undefined && (!Array.isArray(c.spend_order) || !c.spend_order.every((n) => typeof n === 'string'))) {
+    errors.push('spend_order must be a list of profile names');
+  }
+
   if (c.bindings !== undefined) {
     if (!Array.isArray(c.bindings)) {
       errors.push('bindings must be an array of objects');

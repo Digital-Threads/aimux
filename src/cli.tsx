@@ -84,12 +84,21 @@ function askYes(question: string): boolean {
  * to move the session to (they ran the `/exit` it offered once theirs ran out), or
  * nothing. Read once: the file goes with it.
  */
-function takeHandoff(path: string): string | undefined {
+/**
+ * What the mod left when the person ran its `/exit`: the subscription to move to, and
+ * `anytime` on a second line when they chose to move before anything ran out. A name
+ * that is no other claude profile here is dropped.
+ */
+function takeHandoff(path: string, config: AimuxConfig, from: string): { to: string; anytime: boolean } | undefined {
   if (!existsSync(path)) return undefined;
 
-  const profile = readFileSync(path, 'utf-8').trim();
+  const [to = '', mode = ''] = readFileSync(path, 'utf-8').split('\n').map((line) => line.trim());
   rmSync(path, { force: true });
-  return profile || undefined;
+
+  const target = config.profiles[to];
+  if (!target || to === from || (target.cli ?? 'claude') !== 'claude') return undefined;
+
+  return { to, anytime: mode === 'anytime' };
 }
 
 
@@ -221,7 +230,8 @@ program
         process.exit(1);
       }
 
-      console.log(JSON.stringify(await limitsSnapshot(config, maxAge * 1000)));
+      // The spend order rides along: the mod picks where a move goes by it, as aimux does.
+      console.log(JSON.stringify({ ...(await limitsSnapshot(config, maxAge * 1000)), spendOrder: config.spend_order ?? [] }));
       return;
     }
 
@@ -489,7 +499,7 @@ program
           Object.entries(config.profiles).filter(([, p]) => (p.cli ?? 'claude') === baseCli),
         );
         const limits = await probeRateLimits({ ...config, profiles: sameCli }, true);
-        const freest = limits ? pickFreestProfile(limits) : null;
+        const freest = limits ? pickFreestProfile(limits, config.spend_order) : null;
         if (freest) {
           const picked = limits!.get(freest)!.status!;
           console.log(`Auto: ${freest} (5h ${fmtPct(picked.fiveHourPct)}, 7d ${fmtPct(picked.weeklyPct)})`);
@@ -578,8 +588,8 @@ program
         });
         follower?.stop();
 
-        const moveAgreed = handoff ? takeHandoff(handoff) : undefined;
-        return { code, since, moveAgreed, sessionId: follower?.current() ?? sessionIdFromArgs(extraArgs) };
+        const agreed = handoff ? takeHandoff(handoff, config, profile) : undefined;
+        return { code, since, moveAgreed: agreed?.to, moveAnytime: agreed?.anytime, sessionId: follower?.current() ?? sessionIdFromArgs(extraArgs) };
       };
 
       const exitCode = await runWithContinuation(profileName, cliArgs, continuable, {
@@ -972,6 +982,43 @@ program
   .command('profile')
   .helpGroup('Setup:')
   .description('Manage profiles')
+  .addCommand(
+    new Command('order')
+      .argument('[profiles...]', 'Subscriptions in the order to spend them')
+      .option('--clear', 'Forget the order: a move goes to the subscription with the most room')
+      .description('Set the order subscriptions are spent in: a move goes to the first with room, the next only once it runs out')
+      .action((names: string[], options: { clear?: boolean }) => {
+        try {
+          const config = requireConfig();
+          if (options.clear) {
+            delete config.spend_order;
+            saveConfig(config);
+            console.log('✓ Spend order cleared: a move goes to the subscription with the most room');
+            return;
+          }
+
+          if (names.length === 0) {
+            console.log(config.spend_order?.length
+              ? `Spend order: ${config.spend_order.join(' → ')}`
+              : 'No spend order: a move goes to the subscription with the most room. Set one: aimux profile order <first> <second> …');
+            return;
+          }
+
+          const order = names.map((n) => resolveProfile(config, n));
+          const other = order.find((n) => (config.profiles[n].cli ?? 'claude') !== 'claude');
+          if (other) throw new Error(`'${other}' is a ${config.profiles[other].cli} profile: the order is for claude subscriptions, which a session moves between`);
+          if (new Set(order).size !== order.length) throw new Error('A profile is named twice');
+
+          config.spend_order = order;
+          saveConfig(config);
+          console.log(`✓ Spend order: ${order.join(' → ')}`);
+          console.log('  A session that runs out moves to the first of these with room; aimux offers to move back once an earlier one has room again.');
+        } catch (err) {
+          console.error(`Error: ${(err as Error).message}`);
+          process.exit(1);
+        }
+      })
+  )
   .addCommand(
     new Command('add')
       .argument('<name>', 'Profile name')
