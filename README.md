@@ -33,7 +33,7 @@ npm install -g @digital-threads/aimux
 ### You have `~/.claude` + extra directories (`~/.claude-work`, etc.)
 
 ```bash
-npm install -g aimux
+npm install -g @digital-threads/aimux
 aimux init              # auto-detects all ~/.claude* dirs
 aimux status            # verify profiles, auth, symlinks
 aimux run w             # launch work profile (prefix matching)
@@ -42,7 +42,7 @@ aimux run w             # launch work profile (prefix matching)
 ### You have only `~/.claude` (one subscription)
 
 ```bash
-npm install -g aimux
+npm install -g @digital-threads/aimux
 aimux init              # creates config with main profile
 aimux profile add work  # add a new profile
 aimux auth login work   # OAuth for the new account
@@ -73,13 +73,20 @@ See [Per-profile environment variables](#per-profile-environment-variables) for 
 `CLAUDE_CODE_OAUTH_TOKEN`, with no browser login. Give each account its own profile:
 
 ```bash
-claude setup-token                 # once per account; copy the token it prints
-aimux profile add acc1 --token     # paste it: input is hidden, saved to the profile .env (chmod 600)
-aimux profile add acc2 --token
+aimux profile add acc1 --token     # press Enter at the prompt: aimux runs claude setup-token for you
+aimux profile add acc2 --token     # or paste a token you made earlier (input is hidden)
 aimux run acc1                     # one-off session on acc1
 aimux use acc2                     # or switch this shell: plain `claude` now runs on acc2
-aimux profile update acc1 --token  # replace a token that expired or was revoked
+aimux auth setup-token acc1        # make a new token for a profile and save it, the source profile too
 ```
+
+`aimux auth setup-token <profile>` runs `claude setup-token` in that profile's own
+config dir: sign in in the browser with the account the profile should run on, and
+aimux takes the token once Anthropic accepts it, saved to the profile's `.env`
+(chmod 600). Where it cannot take it from the screen (no `script` command, as on
+Windows), it asks you to paste it. For the source profile the token goes to
+`~/.claude/.env` and only `aimux run`/`aimux use` start on it; a plain `claude` keeps
+its own login. Check the result with `aimux status`.
 
 The token can also come from a pipe (`pbpaste | aimux profile add acc1 --token`) or a
 file (`aimux profile add acc1 --token < token.env`, bare or `CLAUDE_CODE_OAUTH_TOKEN=…`),
@@ -90,7 +97,9 @@ so it never lands in your shell history. A token profile is an ordinary claude p
   `aimux run --auto` and `aimux split`. A setup-token can run models and nothing else,
   so its usage comes from the headers of one 1-token request rather than the usage
   endpoint the other profiles read.
-- A token that is revoked or past its year shows `login?`, with how to replace it.
+- A token that is revoked or past its year shows `login?`, with how to replace it
+  (`aimux auth setup-token <profile>`). The dashboard marks token profiles and says
+  when a browser login ends.
   `aimux auth login` refuses a token profile: claude takes the token ahead of any
   browser login, which would be saved and never used.
 - Switching with `aimux use` drops the previous profile's token before it sets the new
@@ -170,8 +179,10 @@ aimux split              # one tmux pane per logged-in claude subscription, in t
 aimux split work client  # just these two
 ```
 
-Each pane runs a full `aimux run <profile>`, labelled with its profile on the pane
-border; a pane whose run fails stays open with its error. Closing the window ends the
+Each pane runs a full `aimux run <profile>`. Its border names the subscription the
+session runs on and what the session is doing — `working`, `your turn`, `needs your
+OK` — and a session that moves to another subscription relabels its pane. A pane whose
+run fails stays open with its error. Closing the window ends the
 panes, as in any terminal — the conversations are saved, and `aimux run <profile>
 --resume` picks one up again. Inside tmux it opens a new window instead of nesting
 tmux, and that window is yours to keep or close. Needs tmux (`sudo apt install tmux`,
@@ -193,6 +204,18 @@ aimux reads the hit from the session's own transcript, so an ordinary exit costs
 nothing; the other subscriptions are only checked when a limit was actually reached. It
 works inside `aimux split` panes too.
 
+- **Codex too.** An interactive codex session started with `aimux run` (or `aimux run
+  <profile> resume <id>`) that runs out carries on under another codex subscription the
+  same way, as `codex resume <id>` there. It needs a second codex profile.
+- **Runs nobody watches.** `aimux run <profile> -p "…"` (a script, cron, CI) has nobody
+  to ask: when its subscription runs out, it moves to the one with the most room on its
+  own and tells claude to carry on from where it stopped. `--no-session-persistence`
+  keeps the old behaviour, a run that ends at the limit.
+- **Your spend order.** By default a move goes to the subscription with the most room.
+  `aimux profile order personal work client` spends them in that order instead: a move
+  goes to the first one with room, the next only once it runs out. `aimux profile order`
+  prints the order, `--clear` forgets it.
+
 ### Every subscription's usage inside Claude Code
 
 A claude session started with `aimux run` — or in an `aimux split` pane — shows every
@@ -206,6 +229,24 @@ subscription in a band above the prompt, the one it runs on first:
   all open sessions share one reading.
 - **A warning at 90%**, naming the subscription with more room left. A model's own
   weekly limit (Fable's) shows once it is used and warns at 90% too.
+- **What a move costs.** The other subscription has to read the whole conversation into
+  its prompt cache; the offer says how many tokens that is and what they cost at list
+  price.
+- **A move that costs nothing more.** From 80% of a window, once the session's prompt
+  cache has gone cold (staying would write it all again too), the band offers a move
+  then and there: `/exit` carries the conversation over with no limit hit. With a spend
+  order, it offers to move back once a subscription earlier in the order has room
+  again, with a desktop notification.
+- **Subagents near a limit.** From 90%, the band says once that subagents and workflows
+  will use up the rest of the window fast. In `/config`, *Subagents near a limit* (`off`,
+  `sonnet`, `haiku`) runs new subagents and workflow agents that would run on a bigger
+  model on the one you chose.
+- **Searches near a limit.** In `/config`, *Searches near a limit* (off by default): from
+  90%, a search Claude would give an Explore agent runs under the subscription with the
+  most room instead, as `aimux run <that one> -p`, and its answer comes back. That run
+  can only read files (Read, Grep, Glob), uses no MCP servers, asks for permissions as a
+  plain session does (so a read outside the project is refused), and is saved as a
+  session of that subscription.
 - **The end of a login.** A claude.ai login now has a hard end that renewing can't
   move; `/aimux`, `aimux status` and the dashboard say when it is a week away, and
   `aimux auth login <profile>` once it has passed.
@@ -214,9 +255,14 @@ subscription in a band above the prompt, the one it runs on first:
   asking again.
 - **`/aimux`** prints the whole table, each window with its reset time.
 
-It is a Claude Code mod (Claude Code 2.1.333 or newer), loaded only into the sessions
-aimux starts; `AIMUX_NO_MOD=1` turns it off. The same figures are available to scripts
-as `aimux status --json`.
+It is a Claude Code mod (Claude Code 2.1.333 or newer), loaded into the sessions aimux
+starts. `aimux mod on` loads it into every Claude session: a plain `claude` runs on the
+profile `aimux use` chose in that shell, else on the source profile, and since aimux did
+not start the session, a move is a command the band names (`/exit`, then `aimux run
+<profile> --resume <id>`). It is named in the shared `settings.json`
+(`CLAUDE_CODE_PLUGIN_DIRS`); `aimux mod off` takes it out, and `aimux doctor` says when
+the settings name it but it is missing. `AIMUX_NO_MOD=1` turns it off for one run. The
+same figures are available to scripts as `aimux status --json`.
 
 ### The whole picture in the browser (`aimux dashboard`)
 
@@ -240,6 +286,11 @@ opens a page with every subscription in one place:
   heaviest sessions.
 - **How the week has been filling.** The readings of the limits are kept
   (`~/.aimux/limits-history.jsonl`, a megabyte at most), and each card draws them.
+- **What the spend came from.** Claude's spend by effort level, and what each cause of a
+  prompt-cache miss cost over reading the same tokens from the cache: nothing cached to
+  build on (a first request, a cache that expired while idle, a session reopened or
+  moved), earlier messages changed, the system prompt or the tool list changed, the
+  model was switched. `aimux usage` prints both under its table.
 
 The page speaks English and Russian — it follows the browser, with a switch in the
 corner — and has a light and a dark theme.
@@ -271,7 +322,7 @@ claude mcp add aimux -- aimux mcp
 | `aimux init --source <path>` | Initialize with explicit source directory |
 | `aimux status` | TUI dashboard — profiles, auth, live 5h/7d limit usage and reset times (claude + codex), auto-mode rules when any are set, symlink health. `--watch [s]` keeps it on screen and re-reads the limits; `--json` prints them for scripts; `--max-age <s>` reuses a reading that recent |
 | `aimux status --no-limits` | Same dashboard without the rate-limit probe (offline / faster) |
-| `aimux usage` | Show token usage by profile (Claude transcripts + codex rollouts), including sessions started outside aimux. A `└ background` line under a profile is the part its subagents and plugins' own claude runs spent |
+| `aimux usage` | Show token usage by profile (Claude transcripts + codex rollouts), including sessions started outside aimux. A `└ background` line under a profile is the part its subagents and plugins' own claude runs spent. Under the table: Claude's spend by effort level, and what each cause of a prompt-cache miss cost |
 | `aimux usage --profile work --since 24h` | Show usage for one profile over a recent window. `--json` prints the full report: per profile, day, model, project and the heaviest sessions |
 | `aimux memory` | Claude's auto-memory notes for the current folder (shared by every profile): notes saved twice, notes `MEMORY.md` doesn't list, index lines pointing at nothing. `--all` lists every project with notes; `aimux memory export [dir]` copies them into the repo (default `.claude/memory`), leaving any file you changed there alone |
 | `aimux dashboard` | Open a page in the browser: every subscription's limits and pace, and where the tokens went. `--port <n>`, `--no-open` |
@@ -298,11 +349,14 @@ claude mcp add aimux -- aimux mcp
 | `aimux profile update <name> --unset-env KEY` | Remove an env var from the profile `.env` file |
 | `aimux profile update <name> --token` | Set or replace the profile's setup-token |
 | `aimux profile list` | List all profiles (same table as `aimux status`; `--no-limits` skips the probe) |
+| `aimux profile order [profiles...]` | Set the order claude subscriptions are spent in: a move goes to the first with room. No names prints it; `--clear` forgets it |
 | `aimux profile remove <name>` | Remove profile and clean up |
 | `aimux profile clone <src> <name>` | Clone profile with private files |
 | `aimux rebuild [profile]` | Sync symlinks and surface local shared-file conflicts |
-| `aimux doctor` | Health check — broken symlinks, missing shared entries, conflicts |
+| `aimux doctor` | Health check — broken symlinks, missing shared entries, conflicts, folders in `~/.aimux/profiles` no profile uses (with the command that removes each) |
 | `aimux auth login <profile>` | Launch OAuth flow for a profile |
+| `aimux auth setup-token <profile>` | Run `claude setup-token` for a profile and save the token to its `.env` (the source profile too) |
+| `aimux mod on` / `aimux mod off` | Show the aimux band in every Claude session, or only in the ones `aimux run` starts |
 | `aimux auth status` | Show auth file status per profile |
 | `aimux setup-shell` | Auto-install shell completions (bash/zsh/fish) |
 | `aimux migrate isolate` | One-time migration: convert per-profile `jobs/`, `daemon/`, `projects/` symlinks into real private dirs so each profile gets its own supervisor and sessions. Safe — no data is deleted. Add `--dry-run` to preview. |
@@ -369,10 +423,22 @@ aimux agents                              # claude + codex sessions in one view 
 - **Per-CLI source-of-truth.** `shared_sources` maps each CLI to its source
   (`claude → ~/.claude`, `codex → ~/.codex`); the legacy `shared_source` stays as the
   claude alias.
-- **Per-CLI sharing.** claude shares everything except `private`; Codex shares a
-  knowledge allowlist (`skills`, `rules`, `memories`) and keeps `auth.json` /
-  `config.toml` / `sessions/` private; Gemini shares `GEMINI.md` / `skills` / `commands`
-  / `extensions` / `memories` and keeps auth + `settings.json` + history private.
+- **Per-CLI sharing.** claude shares everything except `private`. Gemini shares
+  `GEMINI.md` / `skills` / `commands` / `extensions` / `memories` and keeps auth +
+  `settings.json` + history private.
+- **What Codex profiles share.** Every codex profile has its own login (`auth.json`) and
+  its own `config.toml`, so each runs on its own subscription. Its conversations are
+  shared, as claude's are: `sessions/` (the transcripts), `session_index.jsonl` and the
+  resume index codex keeps in `state_<N>.sqlite` link to the source `~/.codex`, so
+  `codex resume` in any codex profile lists the work of all of them, and a session that
+  runs out carries on under another codex subscription. `skills`, `rules`, `memories`,
+  the settings (through a linked `aimux.config.toml` layered over the profile's own) and
+  plugins are shared too. `aimux status` reads each codex subscription's live 5-hour and
+  weekly usage, as it does claude's.
+- **Codex only, no claude.** `aimux init` takes its source from a claude config dir and
+  stops with *No Claude directories found* where there is none. Make an empty one and
+  name it: `mkdir ~/.claude && aimux init --source ~/.claude`, then `aimux profile add
+  <name> --cli codex` for each codex subscription.
 - **Gemini specifics.** Gemini has no direct config-dir override, so aimux points
   `GEMINI_CLI_HOME` at the profile's parent and the profile dir IS gemini's `.gemini`.
   Gemini resumes by per-project index (`-r latest`), not by session id, so cross-Gemini

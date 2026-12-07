@@ -4,6 +4,81 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.37.0] - 2026-12-07
+
+### Added
+- **A codex session that runs out carries on under another codex subscription.** An
+  interactive `aimux run <codex profile>` (or `… resume <id>`) whose subscription runs
+  out offers, as claude sessions do, to continue under the codex subscription with the
+  most room: one Enter, and `codex resume <id>` starts there. aimux reads the hit from
+  the session's rollout (`rate_limits` of the last call, or a `usage_limit_exceeded`
+  error). Where `/proc` shows it (Linux, WSL) it follows the rollout the codex process
+  holds open, so another terminal on the same profile is never picked up. It needs a
+  second codex profile.
+- **An unattended `aimux run <profile> -p "…"` carries on instead of dying.** With
+  nobody to ask, a claude `-p` run that runs out of its subscription moves on its own to
+  the one with the most room and tells claude to carry on from where it stopped. It runs
+  under a session id aimux gives it, so the session is known. `--no-session-persistence`
+  keeps the old behaviour.
+- **`aimux profile order <profiles…>`**: the order claude subscriptions are spent in. A
+  move goes to the first one with room, the next only once it runs out; no names prints
+  the order, `--clear` forgets it. The mod follows it too.
+- **The mod prices a move and offers cheaper ones.** The offer says how many tokens the
+  other subscription has to read into its prompt cache and what that costs at list
+  price. From 80% of a window, once this session's cache has gone cold (staying writes
+  it all again too), it offers a move that costs nothing more, and `/exit` moves with no
+  limit hit. With a spend order, it offers to move back, with a desktop notification,
+  once a subscription earlier in the order has room again.
+- **`aimux mod on` / `aimux mod off`.** `on` loads the aimux band into every Claude
+  session, not only the ones `aimux run` starts, by naming it in the shared
+  `settings.json` (`CLAUDE_CODE_PLUGIN_DIRS`, through a link at `~/.aimux/mod` that
+  follows aimux upgrades). A plain `claude` then shows the profile `aimux use` chose in
+  that shell, else the source profile, and a move is a command the band names (`/exit`,
+  then `aimux run <profile> --resume <id>`). `aimux doctor` warns when the settings name
+  the mod but it is missing.
+- **Subagents near a limit.** From 90% of a window the band says once that subagents and
+  workflows will use up the rest fast. In `/config`, *Subagents near a limit* (`sonnet`
+  or `haiku`) runs new subagents and workflow agents that would run on a bigger model on
+  that one.
+- **Searches near a limit** (`/config`, off by default). From 90%, a search Claude would
+  give an Explore agent runs under the subscription with the most room as a `claude -p`
+  there that can only read files (Read, Grep, Glob; no MCP servers; permissions asked as
+  a plain session asks them, so a read outside the project is refused), and its answer
+  comes back to this session.
+- **What the spend came from.** `aimux usage` and the dashboard show Claude's spend by
+  effort level, and what each cause of a prompt-cache miss cost over reading the same
+  tokens from the cache (nothing cached to build on, earlier messages changed, the
+  system prompt or tools changed, the model switched).
+- **`aimux auth setup-token <profile>`** runs `claude setup-token` in the profile's own
+  config dir and saves the token once Anthropic accepts it, chmod 600; the source
+  profile too. An Enter at a `--token` prompt makes one the same way. Where the token
+  can't be taken from the screen (no `script`, as on Windows), it is asked for.
+- **`aimux split` panes** name the subscription their session runs on now and what it is
+  doing: `working`, `your turn`, `needs your OK`.
+- **`aimux doctor`** names the folders in `~/.aimux/profiles` no profile uses (some still
+  hold an old login), each with the command that removes it.
+- The dashboard marks setup-token profiles, says how to replace a token that was turned
+  away, and says when a browser login ends.
+
+### Changed
+- **codex usage** is read from the record codex 0.174 writes of each call: the model that
+  answered it (a turn can switch models), cache writes apart, and no call lost or counted
+  twice when codex repeats a running total.
+- The first `aimux usage` or dashboard after the upgrade reads the transcripts once more,
+  to pick up the effort and cache-miss figures and the hour-long cache writes.
+
+### Fixed
+- **Cache writes kept for an hour were priced as five-minute ones.** Claude Code writes
+  its prompt cache for an hour, which Anthropic bills at twice the input price, not 1.25
+  times; dollar estimates in `aimux usage` and the dashboard now use that.
+- `aimux init` with several `~/.claude*` dirs holding only real files (no links) listed
+  them all as sources, kept the first, and made no profile of the rest, so `aimux run
+  work` failed. `~/.claude` is the source now (else the fullest dir), and the others
+  become profiles.
+- The README installed the unscoped `aimux` package, which does not exist on npm; it is
+  `@digital-threads/aimux`. It also said codex profiles keep `sessions/` private: they
+  share it, and the resume index, with `~/.codex`.
+
 ## [0.36.1] - 2026-12-05
 
 ### Changed
