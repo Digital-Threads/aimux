@@ -144,6 +144,15 @@ describe('limits history and insight', () => {
     expect(dt.verdict).not.toBe('spent');
   });
 
+  it('says which subscription logs in with a setup-token', () => {
+    const reading = snapshot(NOW, 10, 20);
+    reading.profiles.dt.setupToken = true;
+
+    const profiles = limitsInsight(reading, NOW).profiles;
+    expect(profiles.find((p) => p.name === 'dt')!.setupToken).toBe(true);
+    expect(profiles.find((p) => p.name === 'cx')).not.toHaveProperty('setupToken');
+  });
+
   it("names Anthropic's status only when something is wrong", () => {
     const quiet = { ...snapshot(NOW, 10, 20), service: { indicator: 'none', description: 'All Systems Operational' } };
     const loud = { ...snapshot(NOW, 10, 20), service: { indicator: 'major', description: 'Partial System Outage' } };

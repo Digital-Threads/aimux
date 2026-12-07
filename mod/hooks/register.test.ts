@@ -360,7 +360,7 @@ describe('aimux mod', () => {
       'How much of each subscription is used',
       '▸ main  5h 13% · 7d 17%  ← this session',
       '  tok   5h 6% · 7d 40%',
-      '  dead  setup-token turned away — replace it: aimux profile update dead --token',
+      '  dead  setup-token turned away — replace it: aimux auth setup-token dead',
     ].join('\n'));
     // The session itself running on a token is proof the token works.
     expect(cells({ current: 'dead', others, live: null, now: 0 })[0]?.isExpired).toBe(false);

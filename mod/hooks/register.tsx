@@ -123,7 +123,7 @@ export function table(view: View): string {
     // Past its own end a login can't be renewed by a run, only by signing in again.
     const hasEnded = c.loginEndsAt !== undefined && c.loginEndsAt <= view.now;
     // A setup-token turned away is revoked or past its year: no run renews it.
-    if (c.isExpired && c.setupToken) return `${name}  setup-token turned away — replace it: aimux profile update ${c.name} --token`;
+    if (c.isExpired && c.setupToken) return `${name}  setup-token turned away — replace it: aimux auth setup-token ${c.name}`;
     if (c.isExpired) return hasEnded ? `${name}  login ended — sign in again: aimux auth login ${c.name}` : `${name}  login expired — run: aimux run ${c.name}`;
     if (c.windows.length === 0) return `${name}  no figures right now`;
 

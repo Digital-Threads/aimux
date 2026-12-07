@@ -36,7 +36,7 @@ export interface RateLimitProbe {
   /** When the claude.ai login itself ends (epoch ms): renewing can't move it past this. */
   loginEndsAt?: number;
   /** The profile logs in with a `claude setup-token` token: one turned away is replaced
-   *  with `aimux profile update <name> --token`, not renewed by a run. */
+   *  with `aimux auth setup-token <name>`, not renewed by a run. */
   setupToken?: true;
 }
 

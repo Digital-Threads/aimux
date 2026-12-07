@@ -292,8 +292,8 @@ export function StatusView({ config, limits, footer, service }: Props) {
             <>
               <Text> </Text>
               <Text color="yellow">
-                setup-token turned away for {staleToken.join(', ')} (revoked or expired) — make a new one with `claude
-                setup-token`, then: `aimux profile update {staleToken[0]} --token`.
+                setup-token turned away for {staleToken.join(', ')} (revoked or expired) — make a new one:
+                `aimux auth setup-token {staleToken[0]}`.
               </Text>
             </>
           ) : null}

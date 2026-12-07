@@ -396,7 +396,7 @@ export function inheritedSetupTokenWarning(
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
   if (!strayShellToken(profileEnv, cli, env)) return null;
-  return `${SETUP_TOKEN_ENV} is set in this shell, so claude logs in with it instead of '${profileName}'s own login. Unset it (and drop it from your shell rc file), or give the profile its own token: aimux profile update ${profileName} --token`;
+  return `${SETUP_TOKEN_ENV} is set in this shell, so claude logs in with it instead of '${profileName}'s own login. Unset it (and drop it from your shell rc file), or give the profile its own token: aimux auth setup-token ${profileName}`;
 }
 
 /** The shell holds a setup-token aimux did not set, for a claude profile with none of its own. */

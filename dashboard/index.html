@@ -190,6 +190,7 @@
   .tone-spent { --tone: var(--critical); }
   .tone-unknown { --tone: var(--muted); }
   .problem { color: var(--ink-2); font-size: 13px; margin-top: 12px; }
+  .login-until { color: var(--muted); font: 11px var(--mono); margin-top: 12px; }
   .cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
   .cmd code { background: var(--inset); border: 1px solid var(--edge); border-radius: 6px; padding: 4px 8px; color: var(--ink); }
   .spark { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--grid); }
@@ -456,9 +457,13 @@ const LANGS = {
       login: 'Login expired. Sign in again with:',
       ended: 'This login has ended and no renewal brings it back. Sign in again with:',
       endsSoon: (when) => `This login ends ${when}. Sign in again before then with:`,
+      token: 'The setup-token was turned away (revoked, or past its year). Make a new one with:',
       unavailable: 'The limits could not be read just now.',
       noLimits: 'This plan reports no limits.',
     },
+    token: 'token',
+    tokenTitle: 'Logs in with a claude setup-token, good for a year',
+    loginUntil: (date) => `Signed in until ${date}`,
     copy: 'Copy',
     copied: 'Copied',
     sparkCap: (key, span) => `${key === 'weekly' ? 'Weekly' : '5-hour'} window, last ${span}`,
@@ -566,9 +571,13 @@ const LANGS = {
       login: 'Вход истёк. Войди заново командой:',
       ended: 'Срок этого входа закончился, продлением его не вернуть. Войди заново командой:',
       endsSoon: (when) => `Срок этого входа закончится ${when}. Войди заново до этого командой:`,
+      token: 'Токен отклонён: его отозвали или прошёл год. Сделай новый командой:',
       unavailable: 'Сейчас не удалось прочитать лимиты.',
       noLimits: 'Этот тариф не сообщает лимиты.',
     },
+    token: 'токен',
+    tokenTitle: 'Входит по токену claude setup-token, он действует год',
+    loginUntil: (date) => `Вход действует до ${date}`,
     copy: 'Скопировать',
     copied: 'Скопировано',
     sparkCap: (key, span) => `${key === 'weekly' ? 'Недельное' : '5-часовое'} окно, последние ${span}`,
@@ -726,6 +735,7 @@ const fmt = (name, options) => (formats[`${lang}:${name}`] ??= new Intl.DateTime
 const clock = (at) => fmt('clock', { hour: '2-digit', minute: '2-digit' }).format(at);
 const dayClock = (at) => fmt('dayClock', { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(at);
 const dayMonth = (at) => fmt('dayMonth', { day: 'numeric', month: 'short' }).format(at);
+const fullDate = (at) => fmt('fullDate', { day: 'numeric', month: 'short', year: 'numeric' }).format(at);
 const monthYear = (at) => fmt('monthYear', { month: 'short', year: 'numeric' }).format(at).replace(' г.', '');
 
 function span(ms) {
@@ -840,6 +850,7 @@ function subscriptionCard(p, now, n) {
   const endsSoon = !hasEnded && ends - now <= 7 * 24 * 3600e3;
   const [problem, fix] =
     hasEnded ? [L.problem.ended, `aimux auth login ${p.name}`]
+    : p.error === 'auth' && p.setupToken ? [L.problem.token, `aimux auth setup-token ${p.name}`]
     : p.error === 'auth' ? [L.problem.login, `aimux run ${p.name}`]
     : p.error === 'unavailable' ? [L.problem.unavailable]
     : !p.fiveHour && !p.weekly ? [L.problem.noLimits]
@@ -850,6 +861,7 @@ function subscriptionCard(p, now, n) {
     el('div', { class: 'sub-head' },
       el('span', { class: 'name', text: p.name }),
       el('span', { class: 'cli', text: p.cli }),
+      p.setupToken && el('span', { class: 'cli', text: L.token, title: L.tokenTitle }),
       el('span', { class: 'grow' }),
       badge(p.verdict)),
     problem && el('p', { class: 'problem', text: problem }),
@@ -857,7 +869,9 @@ function subscriptionCard(p, now, n) {
     windowRow('fiveHour', p.fiveHour, now),
     windowRow('weekly', p.weekly, now),
     ...(p.scoped ?? []).map((w) => windowRow('weekly', w, now, w.name)),
-    sparkline(p.name, Boolean(p.weekly)));
+    sparkline(p.name, Boolean(p.weekly)),
+    // Far off, the end is only worth a quiet line; near, it is the problem above.
+    !problem && p.loginEndsAt && el('p', { class: 'login-until', text: L.loginUntil(fullDate(p.loginEndsAt)) }));
 }
 
 function readout(label, value, sub) {

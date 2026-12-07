@@ -75,6 +75,8 @@ export interface ProfileInsight {
   scoped: Array<WindowPace & { name: string }>;
   /** When the claude.ai login itself ends, if known. */
   loginEndsAt?: number;
+  /** Logs in with a `claude setup-token` token: a lapsed one is made anew, not renewed. */
+  setupToken?: true;
   /** The worse of its windows; `unknown` when there are no figures to judge. */
   verdict: Verdict | 'unknown';
 }
@@ -105,7 +107,10 @@ export function limitsInsight(snapshot: LimitsSnapshot, now: number = Date.now()
       .filter((w) => w.pct > 0)
       .map((w) => ({ name: w.name, ...windowPace(w.pct, w.resetsAt, SEVEN_DAYS, now) }));
 
-    return { name, cli: probe.cli, error: probe.error, fiveHour, weekly, scoped, loginEndsAt: probe.loginEndsAt, verdict };
+    return {
+      name, cli: probe.cli, error: probe.error, fiveHour, weekly, scoped, loginEndsAt: probe.loginEndsAt, verdict,
+      ...(probe.setupToken && { setupToken: true as const }),
+    };
   });
 
   return {
