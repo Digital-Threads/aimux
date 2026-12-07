@@ -54,8 +54,15 @@ All notable changes to this project are documented here. The format is based on
   config dir and saves the token once Anthropic accepts it, chmod 600; the source
   profile too. An Enter at a `--token` prompt makes one the same way. Where the token
   can't be taken from the screen (no `script`, as on Windows), it is asked for.
-- **`aimux split` panes** name the subscription their session runs on now and what it is
-  doing: `working`, `your turn`, `needs your OK`.
+- **`aimux usage --web`** opens the chosen profile and period as a report in the browser
+  (`--no-open` prints the address). Select a chart column, or step with the arrow keys,
+  to see which models, projects and sessions it came from.
+- **`aimux status --watch`** shows, under the table, where each 5-hour and weekly window
+  is heading at the current pace, from the same readings as the table.
+- **`aimux split` panes** name the subscription their session runs on now, and relabel
+  when it moves on. With the mod on they also say what the session is doing:
+  `working`, `your turn`, `needs your OK`. Only panes `aimux split` opened are labelled;
+  other tmux panes are left alone.
 - **`aimux doctor`** names the folders in `~/.aimux/profiles` no profile uses (some still
   hold an old login), each with the command that removes it.
 - The dashboard marks setup-token profiles, says how to replace a token that was turned

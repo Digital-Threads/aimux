@@ -630,9 +630,11 @@ export const register: Register = (on, options) => {
         });
       }
 
-      // In a pane of `aimux split`: the border names the subscription, a moved session's new one too.
-      pane = await $.env.get('TMUX_PANE');
-      if (current) await label($, '@aimux_profile', current);
+      // In a pane of `aimux split`, and only there: aimux run names the subscription on its
+      // border, and what the session is doing goes beside it.
+      const managed = await $.env.get('AIMUX_SPLIT_PANE');
+      pane = managed && managed === await $.env.get('TMUX_PANE') ? managed : undefined;
+      paneState = undefined;
 
       // On a timer, not awaited: the first prompt must not wait on a network probe.
       $.clock.after(0, () => void refresh($));
@@ -705,8 +707,8 @@ export const register: Register = (on, options) => {
   on('tool.run', { tool: SPILL_TOOL }, async ($, e) => runSpill($, (e as { prompt?: unknown }).prompt));
 
   on('session.state', async ($, e, next) => {
-    const state = e.status === 'waiting' && e.waitingFor === 'permission prompt' ? 'needs your OK' : STATE_WORDS[e.status];
-    if (pane && state && state !== paneState) {
+    const state = e.status === 'waiting' && e.waitingFor === 'permission prompt' ? 'needs your OK' : STATE_WORDS[e.status] ?? '';
+    if (pane && state !== paneState) {
       paneState = state;
       await label($, '@aimux_state', state);
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import type { AimuxConfig, ProfileConfig } from './types/index.js';
 import type { CostCauses, ProfileUsageSummary, RateLimitProbe, UsageTotals } from './core/index.js';
 import { rmSync, existsSync, cpSync, mkdirSync, appendFileSync, readFileSync } from 'node:fs';
@@ -278,7 +278,7 @@ program
       ]);
       const footer = every && `Read at ${new Date().toLocaleTimeString('en-GB')} · again every ${every}s · Ctrl-C to stop`;
 
-      return <StatusView config={config} limits={limits} footer={footer || undefined} service={service} />;
+      return <StatusView config={config} limits={limits} footer={footer || undefined} service={service} watchAt={every ? Date.now() : undefined} />;
     };
 
     const app = render(await draw());
@@ -338,6 +338,13 @@ program
     }
   });
 
+async function showDashboard(open: boolean, port?: number, report?: { since: string; profile?: string }): Promise<void> {
+  const dashboard = await startDashboard({ port, report });
+  console.log(`aimux ${report ? 'usage' : 'dashboard'}: ${dashboard.url}`);
+  console.log('Served to this machine only, and only through this address: it is good until you stop it with Ctrl-C.');
+  if (open) openBrowser(dashboard.launchFile());
+}
+
 program
   .command('usage')
   .helpGroup('Everyday:')
@@ -347,15 +354,23 @@ program
   .option('--all', 'Include all known transcript usage')
   .option('--json', 'Print the full report as JSON instead: per profile, day, model, project and the heaviest sessions')
   .option('--hourly', 'With --json: split the days by the hour')
-  .action(async (options: { profile?: string; since: string; all?: boolean; json?: boolean; hourly?: boolean }) => {
+  .addOption(new Option('--chart-details').hideHelp())
+  .addOption(new Option('--web', 'Open this usage report in the browser').conflicts(['json', 'hourly']))
+  .option('--no-open', 'With --web: print the address without launching a browser')
+  .action(async (options: { profile?: string; since: string; all?: boolean; json?: boolean; hourly?: boolean; chartDetails?: boolean; web?: boolean; open: boolean }) => {
     try {
       const config = requireConfig();
       const profile = options.profile ? resolveProfile(config, options.profile) : undefined;
       const sinceMs = options.all ? undefined : parseSinceDuration(options.since);
+      if (options.web) {
+        await showDashboard(options.open, undefined, { since: options.all ? 'all' : options.since.trim().toLowerCase(), profile });
+        return;
+      }
+      if (!options.open) throw new Error('--no-open requires --web');
       // Codex packs old sessions; each packed one is read once, by stream, before the scan.
       await warmCompressedRollouts(config, sinceMs, (n) => console.error(`Reading ${n} packed codex session${n === 1 ? '' : 's'} once; the first time can take a few minutes…`));
       if (options.json) {
-        console.log(JSON.stringify({ since: options.all ? 'all' : options.since, ...usageReport(config, { profile, sinceMs, byHour: options.hourly }) }));
+        console.log(JSON.stringify({ since: options.all ? 'all' : options.since, ...usageReport(config, { profile, sinceMs, byHour: options.hourly, chartDetails: options.chartDetails }) }));
         return;
       }
 
@@ -391,10 +406,7 @@ program
     }
 
     try {
-      const dashboard = await startDashboard({ port });
-      console.log(`aimux dashboard: ${dashboard.url}`);
-      console.log('Served to this machine only, and only through this address: it is good until you stop it with Ctrl-C.');
-      if (options.open) openBrowser(dashboard.launchFile());
+      await showDashboard(options.open, port);
     } catch (err) {
       console.error(`Could not start the dashboard: ${(err as Error).message}`);
       process.exit(1);
@@ -611,6 +623,9 @@ program
       // An unattended run's answer is held until it is known to be the last (see
       // runWithContinuation); a stream of events is left to flow as it comes.
       const holdAnswer = unattended && !cliArgs.some((a) => a === 'stream-json' || a === '--output-format=stream-json');
+      // In a pane of `aimux split`: each launch names its subscription on the pane's border.
+      const splitPane = process.env.AIMUX_SPLIT_PANE === process.env.TMUX_PANE ? process.env.TMUX_PANE : undefined;
+      const clearPaneState = splitPane && ['set-option', '-pu', '-t', splitPane, '@aimux_state'];
       let launches = 0;
       let lastSince = 0;
 
@@ -626,6 +641,9 @@ program
         lastSince = since;
         const handoff = withMod ? join(getAimuxDir(), 'handoff', `${process.pid}-${launches++}`) : undefined;
         let output: string | undefined;
+        if (splitPane && clearPaneState) {
+          spawnSync('tmux', ['set-option', '-p', '-t', splitPane, '@aimux_profile', profile, ';', ...clearPaneState], { stdio: 'ignore', timeout: 1000 });
+        }
         const code = await launchProfile(config, profile, {
           model: options.model,
           extraArgs: withMod && !loadedBySettings(profile) ? ['--plugin-dir', MOD_DIR, ...extraArgs] : extraArgs,
@@ -645,8 +663,10 @@ program
             }
             : undefined,
           holdStdout: holdAnswer ? (text) => { output = text; } : undefined,
+        }).finally(() => {
+          follower?.stop();
+          if (clearPaneState) spawnSync('tmux', clearPaneState, { stdio: 'ignore', timeout: 1000 });
         });
-        follower?.stop();
 
         const agreed = handoff ? takeHandoff(handoff, config, profile) : undefined;
         const named = runCli === 'codex' ? codexSessionIdFromArgs(extraArgs) : sessionIdFromArgs(extraArgs);
@@ -708,7 +728,7 @@ program
       openSplit({
         profiles,
         cwd: process.cwd(),
-        command: (p) => keepOpenOnFailure(`${self} run ${posixQuote(p)}`),
+        command: (p) => keepOpenOnFailure(`AIMUX_SPLIT_PANE="$TMUX_PANE" ${self} run ${posixQuote(p)}`),
         insideTmux: Boolean(process.env.TMUX),
         sessionName: `aimux-${Date.now().toString(36)}`,
       }, {

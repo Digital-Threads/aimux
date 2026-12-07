@@ -52,8 +52,8 @@ describe('openSplit', () => {
     // would overwrite a title-based label the moment it starts.
     const labels = t.calls.filter((c) => c.includes('@aimux_profile'));
     expect(labels).toEqual([
-      ['set-option', '-p', '-t', '%0', '@aimux_profile', 'dt'],
-      ['set-option', '-p', '-t', '%1', '@aimux_profile', 'pl'],
+      ['set-option', '-poq', '-t', '%0', '@aimux_profile', 'dt'],
+      ['set-option', '-poq', '-t', '%1', '@aimux_profile', 'pl'],
     ]);
     expect(t.calls).toContainEqual(['set-option', '-w', '-t', '%0', 'pane-border-status', 'top']);
     // What the session in the pane is doing follows the name, once the mod has said.
@@ -61,9 +61,9 @@ describe('openSplit', () => {
   });
 
   it.runIf(spawnSync('tmux', ['-V']).status === 0)('shows a pane\'s state after its subscription, and nothing while there is none yet', () => {
-    const format = (profile: string, state: string) => execFileSync('tmux', ['-L', `aimux-test-${process.pid}`, '-f', '/dev/null', 'new-session', '-d', ';',
+    const format = (profile: string, state: string) => execFileSync('tmux', ['-u', '-L', `aimux-test-${process.pid}`, '-f', '/dev/null', 'new-session', '-d', ';',
       'set-option', '-p', '@aimux_profile', profile, ';', ...(state ? ['set-option', '-p', '@aimux_state', state, ';'] : []),
-      'display-message', '-p', PANE_BORDER, ';', 'kill-server'], { encoding: 'utf-8' }).trim();
+      'set-option', '-poq', '@aimux_profile', 'initial', ';', 'display-message', '-p', PANE_BORDER, ';', 'kill-server'], { encoding: 'utf-8' }).trim();
 
     expect(format('dt', '')).toBe('dt');
     expect(format('pl', 'your turn')).toBe('pl · your turn');

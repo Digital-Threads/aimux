@@ -124,6 +124,7 @@
   button:disabled { opacity: 0.55; cursor: progress; }
   button.icon { padding: 6px 8px; display: inline-flex; }
   button.icon svg { width: 16px; height: 16px; }
+  #detail-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
   button.mini { padding: 4px 9px; font-size: 11.5px; }
   /* The button shows where it takes you: the sun while it is dark. */
   :root[data-theme="dark"] .moon, :root:not([data-theme="dark"]) .sun { display: none; }
@@ -283,7 +284,7 @@
 <body>
 <main>
   <header class="bar">
-    <span class="brand">aimux<span> / dashboard</span></span>
+    <span class="brand">aimux<span id="page-name"> / dashboard</span></span>
     <span class="grow"></span>
     <span class="stamp" id="stamp" aria-live="polite"></span>
     <span class="seg" id="lang" role="radiogroup" aria-label="Language"></span>
@@ -294,7 +295,7 @@
     <button id="refresh" type="button" data-t="refresh"></button>
   </header>
 
-  <section class="hero" aria-labelledby="headline">
+  <section id="limits-section" class="hero" aria-labelledby="headline">
     <div class="eyebrow" data-t="limitsNow"></div>
     <h1 id="headline" data-t="reading"></h1>
     <p class="lead" id="lead"></p>
@@ -331,12 +332,17 @@
       <div class="card">
         <h3 id="time-title"></h3>
         <div class="legend" id="time-legend"></div>
-        <div class="chart" id="time-chart"></div>
+        <div class="chart" id="time-chart" aria-describedby="chart-help"></div>
+        <p class="status" id="chart-help" data-t="chartHelp"></p>
         <details><summary data-t="asTable"></summary><div class="scroll" id="time-table"></div></details>
       </div>
       <div class="card">
         <h3 data-t="bySubscription"></h3>
         <div class="scroll" id="profile-table"></div>
+      </div>
+      <div id="detail-scope" hidden>
+        <strong id="detail-heading" tabindex="-1"></strong>
+        <button type="button" class="mini" id="whole-period" data-t="wholePeriod"></button>
       </div>
       <div class="two">
         <div class="card"><h3 id="models-title"></h3><div class="bars" id="models"></div></div>
@@ -477,6 +483,8 @@ const LANGS = {
     tickKey: "The tick marks how much of the window's time has passed. A bar ahead of its tick is burning faster than the window allows.",
     usage: 'Usage',
     usageTitle: 'Where the tokens went',
+    chartHelp: 'Select a column for its models, projects and sessions. Use the arrow keys and Enter or choose a row in the table.',
+    wholePeriod: 'Show whole period', detailTitle: (bucket) => `Usage for ${bucket}`,
     usageLede: 'Read from the session transcripts on this machine. Dollar figures are list-price estimates, for comparing — a subscription is not billed by them.',
     period: 'Period',
     periods: { '24h': '24 hours', '7d': '7 days', '30d': '30 days', all: 'All time' },
@@ -603,6 +611,8 @@ const LANGS = {
     tickKey: 'Отметка показывает, сколько времени окна уже прошло. Если полоса впереди отметки, расход идёт быстрее, чем позволяет окно.',
     usage: 'Расход',
     usageTitle: 'Куда ушли токены',
+    chartHelp: 'Выберите столбец, чтобы увидеть модели, проекты и сессии. Можно использовать стрелки и Enter или выбрать строку таблицы.',
+    wholePeriod: 'Показать весь период', detailTitle: (bucket) => `Расход за ${bucket}`,
     usageLede: 'Прочитано из транскриптов сессий на этой машине. Суммы в долларах — оценка по прайсу API, для сравнения: подписка так не тарифицируется.',
     period: 'Период',
     periods: { '24h': '24 часа', '7d': '7 дней', '30d': '30 дней', all: 'Всё время' },
@@ -698,8 +708,18 @@ const MEASURES = {
 };
 const PERIODS = ['24h', '7d', '30d', 'all'];
 
+const report = location.hash.startsWith('#usage?') ? new URLSearchParams(location.hash.slice(7)) : null;
+const initialPeriod = report?.get('since');
+if (initialPeriod && !PERIODS.includes(initialPeriod)) PERIODS.push(initialPeriod);
+if (report) {
+  $('limits-section').hidden = true;
+  $('page-name').textContent = ' / usage';
+  document.title = 'aimux usage';
+}
+
 const state = {
-  since: remembered('since', '7d', PERIODS),
+  since: initialPeriod || remembered('since', '7d', PERIODS),
+  selectedBucket: null,
   measure: remembered('measure', 'cost', Object.keys(MEASURES)),
   limits: null,
   history: [],
@@ -991,36 +1011,43 @@ function renderLimits(animate) {
 }
 
 // ---------- usage: over time ----------
-const pad2 = (n) => String(n).padStart(2, '0');
-const dayKey = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 const keyDate = (key) => new Date(Number(key.slice(0, 4)), Number(key.slice(5, 7)) - 1, Number(key.slice(8, 10) || 1), Number(key.slice(11, 13) || 0));
 
 /**
- * The chart's columns and how to name them. The report lists every day or hour of its
- * window itself, in the zone they were counted in; a long window is gathered into weeks
- * or months here.
+ * Map each reported day or hour to its displayed column and localized label.
  */
 function buckets(usage) {
-  const list = usage.buckets;
-  if (usage.hourly) {
-    return { list, of: (key) => key, name: (key) => `${dayMonth(keyDate(key))}, ${key.slice(11)}:00`, short: (key) => `${key.slice(11)}:00`, unit: 'hour' };
-  }
-
-  if (list.length > 370) {
-    const of = (key) => key.slice(0, 7);
-    return { list: [...new Set(list.map(of))], of, name: (key) => monthYear(keyDate(key)), short: (key) => monthYear(keyDate(key)), unit: 'month' };
-  }
-  if (list.length > 62) {
-    // A week is named by its Monday.
-    const of = (key) => {
-      const d = keyDate(key);
-      d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-      return dayKey(d);
-    };
-    return { list: [...new Set(list.map(of))], of, name: (key) => L.weekOf(dayMonth(keyDate(key))), short: (key) => dayMonth(keyDate(key)), unit: 'week' };
-  }
-  return { list, of: (key) => key, name: (key) => dayMonth(keyDate(key)), short: (key) => dayMonth(keyDate(key)), unit: 'day' };
+  const { buckets: raw, hourly } = usage;
+  const unit = usage.chart?.unit ?? (hourly ? 'hour' : raw.length > 370 ? 'month' : raw.length > 62 ? 'week' : 'day');
+  // Public dashboard data providers from before chart details supply only the raw buckets.
+  const keys = usage.chart?.keys ?? raw.map((key) => {
+    if (unit === 'month') return key.slice(0, 7);
+    if (unit !== 'week') return key;
+    const monday = new Date(key + 'T12:00:00Z');
+    monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+    return monday.toISOString().slice(0, 10);
+  });
+  const byBucket = new Map(usage.buckets.map((bucket, i) => [bucket, keys[i]]));
+  const name = (key) => {
+    if (unit === 'month') return monthYear(keyDate(key));
+    const date = dayMonth(keyDate(key));
+    if (unit === 'week') return L.weekOf(date);
+    return unit === 'hour' ? `${date}, ${key.slice(11)}:00` : date;
+  };
+  const short = (key) => unit === 'hour' ? key.slice(11) + ':00' : unit === 'week' ? dayMonth(keyDate(key)) : name(key);
+  return { unit, list: [...new Set(keys)], of: (key) => byBucket.get(key), name, short };
 }
+
+function selectBucket(key) {
+  if (key && !state.usage?.chart) return;
+  state.selectedBucket = key;
+  hideTip();
+  renderLists();
+  if (key) $('detail-heading').focus();
+  else $('time-chart').querySelector('svg')?.focus();
+}
+
+$('whole-period').addEventListener('click', () => selectBucket(null));
 
 /** The top of an axis of four even, round steps at or above `max`; whole steps for counts. */
 function axisTop(max, whole) {
@@ -1111,15 +1138,23 @@ function renderTime(animate) {
   };
   const leave = () => { active = -1; wash.setAttribute('visibility', 'hidden'); hideTip(); };
 
-  svg.addEventListener('pointermove', (e) => {
+  const columnAt = (x) => {
     const box = svg.getBoundingClientRect();
-    const i = Math.floor(((e.clientX - box.left) * (W / box.width) - left) / band);
+    return Math.floor(((x - box.left) * (W / box.width) - left) / band);
+  };
+  svg.addEventListener('click', (e) => {
+    const key = b.list[columnAt(e.clientX)];
+    if (key) selectBucket(key);
+  });
+  svg.addEventListener('pointermove', (e) => {
+    const i = columnAt(e.clientX);
     if (i >= 0 && i < b.list.length) point(i, e.clientX, e.clientY);
     else leave();
   });
   svg.addEventListener('pointerleave', leave);
   svg.addEventListener('blur', leave);
   svg.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && active >= 0) return selectBucket(b.list[active]);
     if (e.key === 'Escape') return leave();
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
@@ -1133,7 +1168,7 @@ function renderTime(animate) {
   $('time-table').replaceChildren(el('table', {},
     el('thead', {}, el('tr', {}, el('th', { text: L.unitHead[b.unit] }), ...shown.map((n) => el('th', { text: seriesName(n) })), el('th', { text: L.Total }))),
     el('tbody', {}, ...b.list.map((key, i) => [key, i]).reverse().map(([key, i]) => el('tr', {},
-      el('td', { text: b.name(key) }),
+      el('td', {}, usage.chart ? el('button', { type: 'button', class: 'mini', text: b.name(key), onclick: () => selectBucket(key) }) : b.name(key)),
       ...shown.map((n) => el('td', { text: measure.show(values.get(n).get(key) ?? 0) })),
       el('td', { text: measure.show(totals[i]) }))))));
 }
@@ -1195,11 +1230,15 @@ const mid = (text, max = 34) => (text.length > max ? `${text.slice(0, Math.floor
 const shortPath = (path) => mid(path.split('/').filter(Boolean).slice(-2).join('/') || path);
 
 function renderLists() {
+  const key = state.selectedBucket;
+  const details = key ? state.usage.chart.details[key] ?? { models: [], projects: [], sessions: [] } : state.usage;
+  $('detail-scope').hidden = !key;
+  if (key) $('detail-heading').textContent = L.detailTitle(buckets(state.usage).name(key));
   const measure = MEASURES[state.measure];
   $('models-title').textContent = L.byModel(L.measures[state.measure]);
   $('projects-title').textContent = L.byProject(L.measures[state.measure]);
-  barList($('models'), state.usage.models, (r) => mid(r.model), (r) => r.model);
-  barList($('projects'), state.usage.projects, (r) => shortPath(r.project), (r) => r.project);
+  barList($('models'), details.models, (r) => mid(r.model), (r) => r.model);
+  barList($('projects'), details.projects, (r) => shortPath(r.project), (r) => r.project);
 
   $('efforts-title').textContent = L.byEffort(L.measures[state.measure]);
   $('misses-title').textContent = L.byMiss(L.measures[state.measure]);
@@ -1212,7 +1251,7 @@ function renderLists() {
   }));
   barList($('misses'), misses, (r) => L.missShort[r.cause] ?? r.cause, (r) => L.missCauses[r.cause] ?? r.cause);
 
-  const rows = [...state.usage.sessions].sort((a, b) => measure.of(b) - measure.of(a)).slice(0, 12);
+  const rows = [...details.sessions].sort((a, b) => measure.of(b) - measure.of(a)).slice(0, 12);
   $('sessions').replaceChildren(el('table', {},
     el('thead', {}, el('tr', {}, ...L.sessionHeads.map((h, i) => el('th', { text: h, class: i < 3 && 'text' })))),
     el('tbody', {}, ...rows.map((r) => el('tr', {},
@@ -1304,10 +1343,14 @@ async function loadUsage(animate) {
   if (state.usage) status.textContent = L.readingUsage;
 
   try {
-    const usage = await getJson(`/api/usage?since=${state.since}`);
+    const query = new URLSearchParams({ since: state.since });
+    if (report?.has('profile')) query.set('profile', report.get('profile'));
+    const usage = await getJson('/api/usage?' + query);
     if (mine !== asked) return; // a newer period was picked meanwhile
 
     state.usage = usage;
+    if (!usage.chart?.keys.includes(state.selectedBucket)) state.selectedBucket = null;
+    $('chart-help').hidden = !usage.chart;
     usageFailed = null;
     usageLoadedAt = Date.now();
     // Before the limits answer there is no config order yet: by name, never by rank.
@@ -1343,7 +1386,16 @@ function applyLanguage() {
   $('theme').setAttribute('aria-label', document.documentElement.dataset.theme === 'dark' ? L.themeToLight : L.themeToDark);
   $('theme').title = $('theme').getAttribute('aria-label');
 
-  segmented($('since'), 'since', PERIODS.map((id) => [id, L.periods[id]]), state.since, (id) => { state.since = id; remember('since', id); loadUsage(true); });
+  if (report?.has('profile')) $('h-usage').textContent = L.usageTitle + ' · ' + report.get('profile');
+  segmented($('since'), 'since', PERIODS.map((id) => [id, L.periods[id] ?? id]), state.since, (id) => {
+    state.since = id;
+    state.selectedBucket = null;
+    if (report) {
+      report.set('since', id);
+      history.replaceState(null, '', '#usage?' + report);
+    } else remember('since', id);
+    loadUsage(true);
+  });
   segmented($('measure'), 'measure', Object.keys(MEASURES).map((id) => [id, L.measures[id]]), state.measure, (id) => { state.measure = id; remember('measure', id); renderUsage(true); });
 
   renderLimits(false);
@@ -1360,7 +1412,7 @@ $('theme').addEventListener('click', () => {
 });
 $('refresh').addEventListener('click', async () => {
   $('refresh').disabled = true;
-  await Promise.allSettled([loadLimits(true, true), loadUsage(true)]);
+  await Promise.allSettled([!report && loadLimits(true, true), loadUsage(true)]);
   $('refresh').disabled = false;
 });
 
@@ -1372,7 +1424,7 @@ const LIMITS_EVERY = 60_000;
 const USAGE_EVERY = 5 * 60_000;
 function catchUp() {
   if (document.hidden) return;
-  if (Date.now() - limitsLoadedAt >= LIMITS_EVERY) loadLimits(false, false);
+  if (!report && Date.now() - limitsLoadedAt >= LIMITS_EVERY) loadLimits(false, false);
   if (Date.now() - usageLoadedAt >= USAGE_EVERY) loadUsage(false);
   renderStamp();
 }
@@ -1380,7 +1432,7 @@ document.addEventListener('visibilitychange', catchUp);
 setInterval(catchUp, 20_000);
 
 applyLanguage();
-loadLimits(false, true);
+if (!report) loadLimits(false, true);
 loadUsage(true);
 </script>
 </body>

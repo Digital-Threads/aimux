@@ -1,4 +1,4 @@
-import { pickFreestProfile, type LimitsSnapshot, type RateLimitProbe, type ServiceStatus } from './limits.js';
+import { pickFreestProfile, type LimitsSnapshot, type RateLimitStatus, type RateLimitProbe, type ServiceStatus } from './limits.js';
 
 const FIVE_HOURS = 5 * 3_600_000;
 const SEVEN_DAYS = 7 * 24 * 3_600_000;
@@ -101,12 +101,17 @@ export interface LimitsInsight {
 
 const WORST: Array<Verdict | 'unknown'> = ['unknown', 'ok', 'tight', 'over', 'spent'];
 
+export function subscriptionWindows(status: RateLimitStatus | null, now: number) {
+  const fiveHour = status && status.fiveHourPct !== null ? windowPace(status.fiveHourPct, status.fiveHourResetsAt, FIVE_HOURS, now) : null;
+  const weekly = status && status.weeklyPct !== null ? windowPace(status.weeklyPct, status.weeklyResetsAt, SEVEN_DAYS, now) : null;
+  return { fiveHour, weekly };
+}
+
 /** A reading of every subscription's limits, as answers: who has room, who burns too fast. */
 export function limitsInsight(snapshot: LimitsSnapshot, now: number = Date.now()): LimitsInsight {
   const profiles = Object.entries(snapshot.profiles).map(([name, probe]): ProfileInsight => {
     const s = probe.status;
-    const fiveHour = s && s.fiveHourPct !== null ? windowPace(s.fiveHourPct, s.fiveHourResetsAt, FIVE_HOURS, now) : null;
-    const weekly = s && s.weeklyPct !== null ? windowPace(s.weeklyPct, s.weeklyResetsAt, SEVEN_DAYS, now) : null;
+    const { fiveHour, weekly } = subscriptionWindows(s, now);
     const verdict = [fiveHour, weekly]
       .map((w) => w?.verdict ?? 'unknown')
       .reduce((worst, v) => (WORST.indexOf(v) > WORST.indexOf(worst) ? v : worst), 'unknown' as Verdict | 'unknown');
